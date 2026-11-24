@@ -71,9 +71,20 @@ namespace WzComparerR2
             if (this.ShowOverlayAni) return; // 애니메이션 중첩 중일때는 자동 png 미리보기 없음
 
             //添加到动画控件
+            Texture2D texture;
+            if (png is UnityLib.Wzjs.UnityCanvas)
+            {
+                using (var bitmap = png.ExtractPng(page))
+                    texture = bitmap.ToTexture(this.GraphicsDevice);
+            }
+            else
+            {
+                texture = png.ToTexture(page, this.GraphicsDevice);
+            }
+
             var frame = new Animation.Frame()
             {
-                Texture = png.ToTexture(page, this.GraphicsDevice),
+                Texture = texture,
                 Png = png,
                 Page = page,
                 Delay = 0,
@@ -427,6 +438,12 @@ namespace WzComparerR2
 
         public bool SaveAsPng(AnimationItem aniItem, string fileName, ImageHandlerConfig config, bool showOptions)
         {
+            if (aniItem is FrameAnimator animator && animator.Data.Frames.Count == 1
+                && animator.Data.Frames[0].Png is UnityLib.Wzjs.UnityCanvas canvas && canvas.IsPageEmpty(animator.Data.Frames[0].Page))
+            {
+                return false;
+            }
+
             using var rec = new AnimationRecoder(this.GraphicsDevice);
             rec.Items.Add(aniItem);
             rec.ResetAll();
@@ -952,6 +969,12 @@ namespace WzComparerR2
 
         protected override void OnItemDragSave(AnimationItemEventArgs e)
         {
+            if (e.Item is FrameAnimator animator && animator.Data.Frames.Count == 1
+                && animator.Data.Frames[0].Png is UnityLib.Wzjs.UnityCanvas canvas && canvas.IsPageEmpty(animator.Data.Frames[0].Page))
+            {
+                return;
+            }
+
             var fileName = Path.GetTempFileName();
 
             if ((e.Item as FrameAnimator)?.Data.Frames.Count == 1)
