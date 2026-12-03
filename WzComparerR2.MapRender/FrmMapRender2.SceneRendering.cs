@@ -338,9 +338,9 @@ namespace WzComparerR2.MapRender
                 {
                     var x = mob.X + mob.Controller.RelPos.X;
                     var y = mob.Y + mob.Controller.RelPos.Y;
-                    this.ui.Minimap.Icons.Add(new UIMinimap2.MapIcon()
+                    this.ui.Minimap.Icons.Add(new UIMinimap3.MapIcon()
                     {
-                        IconType = UIMinimap2.IconType.Mob,
+                        IconType = UIMinimap3.IconType.Mob,
                         WorldPosition = new EmptyKeys.UserInterface.PointF(x, y),
                         Tag = "mob",
                         MobIconType = minimapIconType,
@@ -694,38 +694,27 @@ namespace WzComparerR2.MapRender
         private void DrawFootholds(GameTime gameTime)
         {
             var color = MathHelper2.HSVtoColor((float)gameTime.TotalGameTime.TotalSeconds * 100 % 360, 1f, 1f);
-            if (patchVisibility.FootHoldVisible)
+            if (patchVisibility.FootHoldVisible && this.mapData.FootholdManager != null)
             {
-                var lines = new List<Point>();
-                foreach (LayerNode layer in this.mapData.Scene.Layers.Nodes)
+                Rectangle cameraRect = this.renderEnv.Camera.ScaledClipRect;
+                foreach (FootholdGroup group in this.mapData.FootholdManager.AllFootholdGroups)
                 {
-                    var fhList = layer.Foothold.Nodes.OfType<ContainerNode<FootholdItem>>()
-                        .Select(container => container.Item);
-                    foreach (var fh in fhList)
+                    Rectangle bounds = group.GroupArea;
+                    int padding = showFootholdBoundary ? 12 : 2;
+                    bounds.Inflate(padding, padding);
+                    if (!bounds.Intersects(cameraRect))
                     {
-                        lines.Add(new Point(fh.X1, fh.Y1));
-                        lines.Add(new Point(fh.X2, fh.Y2));
-                        if (showFootholdBoundary)
-                        {
-                            lines.Add(new Point(fh.X1, fh.Y1));
-                            lines.Add(new Point(fh.X1, fh.Y1 + 10));
-                            lines.Add(new Point(fh.X1, fh.Y1 + 10));
-                            lines.Add(new Point(fh.X1 - 5, fh.Y1 + 5));
-
-                            lines.Add(new Point(fh.X2, fh.Y2));
-                            lines.Add(new Point(fh.X2, fh.Y2 - 10));
-                            lines.Add(new Point(fh.X2, fh.Y2 - 10));
-                            lines.Add(new Point(fh.X2 + 5, fh.Y2 - 5));
-                        }
+                        continue;
                     }
-                }
 
-                if (lines.Count > 0)
-                {
-                    var meshItem = this.batcher.MeshPop();
-                    meshItem.RenderObject = new LineListMesh(lines.ToArray(), color, 2);
-                    this.batcher.Draw(meshItem);
-                    this.batcher.MeshPush(meshItem);
+                    Point[] lines = showFootholdBoundary ? group.BoundaryLines : group.Lines;
+                    if (lines.Length > 0)
+                    {
+                        var meshItem = this.batcher.MeshPop();
+                        meshItem.RenderObject = new LineListMesh(lines, color, 2);
+                        this.batcher.Draw(meshItem);
+                        this.batcher.MeshPush(meshItem);
+                    }
                 }
             }
 
@@ -1333,6 +1322,20 @@ namespace WzComparerR2.MapRender
                     }
                     break;
 
+                case MobProjectileItem projectile:
+                    if (patchVisibility.MobVisible && !projectile.IsExpired)
+                    {
+                        var mesh = batcher.MeshPop();
+                        mesh.RenderObject = projectile.Animator.CurrentFrame;
+                        mesh.Alpha = projectile.Alpha;
+                        mesh.Position = projectile.Position;
+                        mesh.FlipX = projectile.FlipX;
+                        mesh.Z0 = projectile.Animator.CurrentFrame?.Z ?? 0;
+                        mesh.Z1 = projectile.Index;
+                        return mesh;
+                    }
+                    break;
+
                 case LifeItem life:
                     if ((life.Type == LifeItem.LifeType.Mob && patchVisibility.MobVisible)
                         || (life.Type == LifeItem.LifeType.Npc && patchVisibility.NpcVisible))
@@ -1857,22 +1860,6 @@ namespace WzComparerR2.MapRender
                     waterFront.Factor2 = 1f;
                     break;
             }
-        }
-
-        private void PlaySoundEff(string path)
-        {
-            Music soundEff = LoadSoundEff(path);
-            if (soundEff != null)
-            {
-                soundEff.Volume = bgm?.Volume ?? 1;
-                soundEff.Play();
-                soundEff.soundEffDispose();
-            }
-        }
-
-        private void LoadSceneItemResource(SceneItem item)
-        {
-            this.mapData.LoadResource(resLoader, item);
         }
     }
 }

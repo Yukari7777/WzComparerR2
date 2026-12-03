@@ -26,6 +26,7 @@ using ServiceManager = EmptyKeys.UserInterface.Mvvm.ServiceManager;
 using WzComparerR2.MapRender.Effects;
 using WzComparerR2.Animation;
 using WzComparerR2.PluginBase;
+using System.Threading;
 #endregion
 
 namespace WzComparerR2.MapRender
@@ -80,25 +81,14 @@ namespace WzComparerR2.MapRender
 
         private void Form_GotFocus(object sender, EventArgs e)
         {
-            if (MapRenderConfig.Default.MuteOnLeaveFocus)
-            {
-                if (this.bgm != null)
-                {
-                    this.bgm.Volume = 1;
-                }
-            }
+            ApplyAudioMute(false);
         }
 
         private void Form_LostFocus(object sender, EventArgs e)
         {
-            if (MapRenderConfig.Default.MuteOnLeaveFocus)
-            {
-                if (this.bgm != null)
-                {
-                    this.bgm.Volume = 0;
-                }
-            }
+            ApplyAudioMute(this.muteOnLeaveFocus);
         }
+
         private void Form_FormClosing(object sender, System.Windows.Forms.FormClosingEventArgs e)
         {
             GameExt.ReleaseKeyboard(this);
@@ -147,6 +137,8 @@ namespace WzComparerR2.MapRender
         Task captureTask;
         Resolution resolution;
         float opacity;
+        bool muteOnLeaveFocus;
+        readonly CancellationTokenSource audioLifetime = new System.Threading.CancellationTokenSource();
 
         List<ItemRect> allItems = new List<ItemRect>();
         List<ItemRect> allDraggableItems = new List<ItemRect>();
@@ -154,7 +146,8 @@ namespace WzComparerR2.MapRender
         MapRenderUIRoot ui;
         Tooltip2 tooltip;
         WcR2Engine engine;
-        Music bgm;
+
+        public MapRenderTimer Timer { get; } = new MapRenderTimer();
 
         CoroutineManager cm;
         FpsCounter fpsCounter;
@@ -164,7 +157,6 @@ namespace WzComparerR2.MapRender
         bool isUnloaded;
         bool isExiting;
 
-        bool CamaraChangedEffState = true;
         CaptureRectItem CaptureRectItem = new CaptureRectItem();
         Rectangle CaptureRect
         {
@@ -217,6 +209,7 @@ namespace WzComparerR2.MapRender
 
             //init UI teleport
             this.ui.Teleport.Sl = this.StringLinker;
+            this.ui.WorldMap.StringLinker = this.StringLinker;
         }
 
         protected override void OnActivated(object sender, EventArgs args)
@@ -533,15 +526,11 @@ namespace WzComparerR2.MapRender
                 this.attachedEvent.Add(EventDisposable(mouseWheelEv, _ev => this.ui.MouseWheel -= _ev));
 
                 //更新事件
-                EventHandler ev = async (o, e) =>
+                EventHandler ev = (o, e) =>
                 {
                     this.renderEnv.Camera.Center += direction1 + direction2 * ((boostMoveFlag != 0) ? 3 : 1);
                     keyboardMoveSlowDown();
-                    if (this.CamaraChangedEffState)
-                    {
-                        this.CamaraChangedEffState = false;
-                        await SetCameraChangedEffect(this.renderEnv.Camera.Center / this.renderEnv.Camera.Scale);
-                    }
+                    SetCameraChangedEffect(this.renderEnv.Camera.Center / this.renderEnv.Camera.Scale);
                 };
                 this.ui.InputUpdated += ev;
                 this.attachedEvent.Add(EventDisposable(ev, _ev => this.ui.InputUpdated -= _ev));
@@ -592,6 +581,14 @@ namespace WzComparerR2.MapRender
             }), KeyCode.Enter, ModifierKeys.None));
             this.ui.InputBindings.Add(new KeyBinding(new RelayCommand(_ => this.ui.ChatBox.Toggle()), KeyCode.Oem3, ModifierKeys.None));
             this.ui.WorldMap.MapSpotClick += WorldMap_MapSpotClick;
+            this.ui.Minimap.ReturnToTownClick += (_, _) =>
+            {
+                var retMapID = this.mapData?.ReturnMap;
+                if (retMapID != null && retMapID != 999999999 && retMapID != this.mapData.ID)
+                {
+                    this.WorldMap_MapSpotClick(this.ui.Minimap, new UIWorldMap2.MapSpotEventArgs(retMapID.Value));
+                }
+            };
             this.ui.Teleport.SelectedMapGo += Teleport_SelectedMapGo;
             this.ui.ChatBox.TextBoxChat.TextSubmit += ChatBox_TextSubmit;
         }
@@ -647,7 +644,7 @@ namespace WzComparerR2.MapRender
             wnd.Top = (int)Math.Max(0, (this.ui.Height - wnd.Height) / 2);
         }
 
-        private void WorldMap_MapSpotClick(object sender, UIWorldMap.MapSpotEventArgs e)
+        private void WorldMap_MapSpotClick(object sender, UIWorldMap2.MapSpotEventArgs e)
         {
             int mapID = e.MapID;
 
@@ -978,33 +975,25 @@ namespace WzComparerR2.MapRender
                             break;
 
                         case "set":
-                            string bgmName = string.Join(" ", arguments.Skip(2));
-                            Music multiBgm = LoadBgm(this.mapData, bgmName);
-                            if (multiBgm != null)
+                            if (this.sceneManagerState != SceneManagerState.Running || this.audioLifetime.IsCancellationRequested)
                             {
-                                this.ui.ChatBox.AppendTextSystem($"Multi BGM을 {bgmName}(으)로 변경했습니다.");
-
-                                Task bgmTask = null;
-                                bool willSwitchBgm = this.bgm != multiBgm;
-                                if (willSwitchBgm && this.bgm != null) //准备切换
+                                break;
+                            }
+                            string bgmName = string.Join(" ", arguments.Skip(2));
+                            try
+                            {
+                                Music multiBgm = LoadBgm(this.mapData?.Bgm, bgmName);
+                                if (multiBgm == null)
                                 {
-                                    bgmTask = FadeOut(this.bgm, 1000);
+                                    this.ui.ChatBox.AppendTextHelp($"정확한 Multi BGM을 입력하세요.");
                                 }
-
-                                if (bgmTask != null)
+                                else if (await SwitchBgm(multiBgm, this.mapData, 1000))
                                 {
-                                    await bgmTask;
-                                }
-
-                                this.bgm = multiBgm;
-                                if (willSwitchBgm && this.bgm != null)
-                                {
-                                    bgmTask = FadeIn(this.bgm, 1000);
+                                    this.ui.ChatBox.AppendTextSystem($"Multi BGM을 {bgmName}(으)로 변경했습니다.");
                                 }
                             }
-                            else
+                            catch (Exception)
                             {
-                                this.ui.ChatBox.AppendTextHelp($"정확한 Multi BGM을 입력하세요.");
                             }
                             break;
 
@@ -1197,6 +1186,12 @@ namespace WzComparerR2.MapRender
                         }
                         else if (int.TryParse(si, out int mobID))
                         {
+                            int count = 1;
+                            var countOption = cp.GetOption("Count");
+                            if (countOption.Count > 0 && int.TryParse(countOption[0], out int tc))
+                            {
+                                count = MathHelper.Clamp(tc, 1, 25000);
+                            }
                             int x, y;
                             if (!int.TryParse(sx, out x) || !int.TryParse(sy, out y))
                             {
@@ -1217,9 +1212,9 @@ namespace WzComparerR2.MapRender
                                 this.StringLinker.StringMob.TryGetValue(mobID, out sr);
                                 mobName = sr?.Name ?? "(null)";
                             }
-                            if (this.mapData.SummonMob(mobID, x, y, rx0: rx0, rx1: rx1, z0: 0, z1: 0, fh: -1, flip: flip, playRegenMotion: regen))
+                            if (this.mapData.SummonMob(mobID, x, y, rx0: rx0, rx1: rx1, z0: 0, z1: 0, fh: -1, flip: flip, playRegenMotion: regen, count: count))
                             {
-                                this.ui.ChatBox.AppendTextSystem($@"몬스터가 소환되었습니다. {mobName}({mobID})");
+                                this.ui.ChatBox.AppendTextSystem($@"몬스터가 소환되었습니다. {mobName}({mobID}){(count > 1 ? $"×{count}" : "")}");
                             }
                             else
                             {
@@ -1234,6 +1229,7 @@ namespace WzComparerR2.MapRender
                             this.ui.ChatBox.AppendTextHelp(@"[-f/--flip] : 좌우 반전으로 소환");
                             this.ui.ChatBox.AppendTextHelp(@"[-r/--regen] : 소환 시 리젠 모션 재생");
                             this.ui.ChatBox.AppendTextHelp(@"[-x/--xrange] : 이동 가능 범위 지정");
+                            this.ui.ChatBox.AppendTextHelp(@"[-c/--count (개수)] : 소환할 몬스터 수 지정");
                         }
                     }
                     break;
@@ -1433,6 +1429,15 @@ namespace WzComparerR2.MapRender
 
         protected override void Update(GameTime gameTime)
         {
+            for (int i = this.soundEffects.Count - 1; i >= 0; i--)
+            {
+                var sound = this.soundEffects[i];
+                if (!sound.IsActive)
+                {
+                    sound.Dispose();
+                    this.soundEffects.RemoveAt(i);
+                }
+            }
             base.Update(gameTime);
         }
 
@@ -1692,6 +1697,8 @@ namespace WzComparerR2.MapRender
         private void ApplySetting()
         {
             var config = MapRenderConfig.Default;
+            this.muteOnLeaveFocus = config.MuteOnLeaveFocus;
+            ApplyAudioMute(this.audioMuted);
             Music.GlobalVolume = config.Volume;
             this.renderEnv.Camera.AdjustRectEnabled = config.ClipMapRegion;
             if (config.TopBarVisible)
@@ -1704,6 +1711,7 @@ namespace WzComparerR2.MapRender
             }
             this.ui.Minimap.CameraRegionVisible = config.Minimap_CameraRegionVisible;
             this.ui.WorldMap.UseImageNameAsInfoName = config.WorldMap_UseImageNameAsInfoName;
+            this.ui.WorldMap.MapArea.ShowPathImage = config.WorldMap_ShowPathImage;
             this.batcher.D2DEnabled = config.UseD2dRenderer;
             (this.Content as WcR2ContentManager).UseD2DFont = config.UseD2dRenderer;
             this.ForceCaptureWithResolution = config.ForceCaptureWithResolution;
@@ -1731,6 +1739,7 @@ namespace WzComparerR2.MapRender
             model.ScreenshotBackgroundColor = config.ScreenshotBackgroundColor;
             model.Minimap_CameraRegionVisible = this.ui.Minimap.CameraRegionVisible;
             model.WorldMap_UseImageNameAsInfoName = this.ui.WorldMap.UseImageNameAsInfoName;
+            model.WorldMap_ShowPathImage = this.ui.WorldMap.MapArea.ShowPathImage;
             model.ForceCaptureWithResolution = config.ForceCaptureWithResolution;
             model.ShowFootholdBoundary = config.ShowFootholdBoundary;
             model.EnableMobMovement = config.EnableMobMovement;
@@ -1753,6 +1762,7 @@ namespace WzComparerR2.MapRender
             config.ScreenshotBackgroundColor = model.ScreenshotBackgroundColor;
             config.Minimap_CameraRegionVisible = model.Minimap_CameraRegionVisible;
             config.WorldMap_UseImageNameAsInfoName = model.WorldMap_UseImageNameAsInfoName;
+            config.WorldMap_ShowPathImage = model.WorldMap_ShowPathImage;
             config.ForceCaptureWithResolution = model.ForceCaptureWithResolution;
             config.ShowFootholdBoundary = model.ShowFootholdBoundary;
             config.EnableMobMovement = model.EnableMobMovement;
@@ -1814,7 +1824,11 @@ namespace WzComparerR2.MapRender
 
             if (!this.isUnloaded)
             {
+                this.audioLifetime.Cancel();
+                ClearSoundEffects();
+                this.Timer.Clear();
                 this.mapData?.DisposeParticleResources();
+                this.tooltip?.Dispose();
                 this.resLoader?.Unload();
                 this.ui?.UnloadContents();
                 this.Content.Unload();
@@ -1833,6 +1847,7 @@ namespace WzComparerR2.MapRender
                 return;
             }
 
+            this.ui?.WorldMap.CloseDropDowns();
             this.batcher?.Dispose();
             this.batcher = null;
             this.renderEnv?.Dispose();
@@ -1863,6 +1878,15 @@ namespace WzComparerR2.MapRender
                 this.OnExiting();
             }
             base.Dispose(disposing);
+        }
+
+        private void ClearSoundEffects()
+        {
+            foreach (var sound in this.soundEffects)
+            {
+                sound.Dispose();
+            }
+            this.soundEffects.Clear();
         }
 
         private void SwitchResolution()

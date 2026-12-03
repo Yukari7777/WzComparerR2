@@ -116,6 +116,27 @@ namespace WzComparerR2.MapRender
             return node != null ? LoadAnimationData(node) : null;
         }
 
+        public Music LoadSoundEffect(Wz_Node node)
+        {
+            var assetName = "SE_" + node.FullPathToFile;
+            if (!this.loadedItems.TryGetValue(assetName, out var holder))
+            {
+                var sound = node.GetValue<Wz_Sound>();
+                if (sound == null)
+                {
+                    return null;
+                }
+                holder = new ResourceHolder();
+                holder.Resource = new Music(sound, isSample: true);
+                this.loadedItems[assetName] = holder;
+            }
+            if (this.isCounting)
+            {
+                holder.Count++;
+            }
+            return (Music)holder.Resource;
+        }
+
         public object LoadParticleDesc(Wz_Node node)
         {
             int dataType = node.Nodes["data_type"].GetValueEx<int>(0);
@@ -212,6 +233,11 @@ namespace WzComparerR2.MapRender
                     case "positionType": desc.PositionType = pNode.GetValue<int>(); break;
                     case "texture":
                         desc.Texture = this.LoadFrame(pNode);
+                        if (pNode.Nodes["origin"] == null && desc.Texture.Texture != null)
+                        {
+                            var textureSize = desc.Texture.AtlasRect?.Size ?? new Point(desc.Texture.Texture.Width, desc.Texture.Texture.Height);
+                            desc.Texture.Origin = new Point(textureSize.X / 2, textureSize.Y / 2);
+                        }
                         break;
                 }
             }
@@ -536,6 +562,14 @@ namespace WzComparerR2.MapRender
                         {
                             var frame = LoadFrame(frameNode);
                             frames.Add(frame);
+                        }
+                        if (node.FindNodeByPath("zigzag").GetValueEx<int>(0) != 0) // zigzag
+                        {
+                            int frameCount = frames.Count;
+                            for (int i = frameCount - 2; i > 0; i--)
+                            {
+                                frames.Add(frames[i]);
+                            }
                         }
                         var repeat = node.Nodes["repeat"].GetValueEx<bool>();
                         return new RepeatableFrameAnimationData(frames) { Repeat = repeat };

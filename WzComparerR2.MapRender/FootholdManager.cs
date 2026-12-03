@@ -160,6 +160,31 @@ namespace WzComparerR2.MapRender
             return item.FootholdArea.Intersects(target);
         }
 
+        public static bool TryGetIntersectionTime(FootholdItem item, Vector2 pos1, Vector2 pos2, out float time)
+        {
+            time = 0f;
+            double dx = (double)pos2.X - pos1.X;
+            double dy = (double)pos2.Y - pos1.Y;
+            double ex = (double)item.X2 - item.X1;
+            double ey = (double)item.Y2 - item.Y1;
+            double denominator = dx * ey - dy * ex;
+            if (denominator == 0d)
+            {
+                return false;
+            }
+            double ox = (double)item.X1 - pos1.X;
+            double oy = (double)item.Y1 - pos1.Y;
+            double t = (ox * ey - oy * ex) / denominator;
+            double u = (ox * dy - oy * dx) / denominator;
+            const double tolerance = 0.0000001d;
+            if (t < -tolerance || t > 1d + tolerance || u < -tolerance || u > 1d + tolerance)
+            {
+                return false;
+            }
+            time = (float)Math.Max(0d, Math.Min(1d, t));
+            return true;
+        }
+
         public static bool Intersects(FootholdItem item, Vector2 pos1, Vector2 pos2, bool onSegment = true)
         {
             var fpos1 = new Vector2(item.X1, item.Y1);
@@ -211,6 +236,8 @@ namespace WzComparerR2.MapRender
         public List<FootholdItem> Footholds { get; set; }
         public Rectangle GroupArea { get; set; }
         public int Index { get; private set; }
+        public Point[] Lines { get; private set; } = Array.Empty<Point>();
+        public Point[] BoundaryLines { get; private set; } = Array.Empty<Point>();
 
         public void Add(FootholdItem item)
         {
@@ -221,6 +248,32 @@ namespace WzComparerR2.MapRender
                 this.GroupArea = item.FootholdArea;
             }
             else this.GroupArea = Rectangle.Union(this.GroupArea, item.FootholdArea);
+        }
+
+        private void CacheFootholdLines()
+        {
+            var lines = new Point[this.Footholds.Count * 2];
+            var boundaryLines = new Point[this.Footholds.Count * 10];
+            for (int i = 0; i < this.Footholds.Count; i++)
+            {
+                var fh = this.Footholds[i];
+                int lineIndex = i * 2;
+                int boundaryIndex = i * 10;
+                lines[lineIndex] = new Point(fh.X1, fh.Y1);
+                lines[lineIndex + 1] = new Point(fh.X2, fh.Y2);
+                boundaryLines[boundaryIndex] = lines[lineIndex];
+                boundaryLines[boundaryIndex + 1] = lines[lineIndex + 1];
+                boundaryLines[boundaryIndex + 2] = new Point(fh.X1, fh.Y1);
+                boundaryLines[boundaryIndex + 3] = new Point(fh.X1, fh.Y1 + 10);
+                boundaryLines[boundaryIndex + 4] = new Point(fh.X1, fh.Y1 + 10);
+                boundaryLines[boundaryIndex + 5] = new Point(fh.X1 - 5, fh.Y1 + 5);
+                boundaryLines[boundaryIndex + 6] = new Point(fh.X2, fh.Y2);
+                boundaryLines[boundaryIndex + 7] = new Point(fh.X2, fh.Y2 - 10);
+                boundaryLines[boundaryIndex + 8] = new Point(fh.X2, fh.Y2 - 10);
+                boundaryLines[boundaryIndex + 9] = new Point(fh.X2 + 5, fh.Y2 - 5);
+            }
+            this.Lines = lines;
+            this.BoundaryLines = boundaryLines;
         }
 
         public void Build(Dictionary<int, FootholdItem> layerFootholdsByID, Dictionary<int, FootholdItem> allFootholdsByID)
@@ -240,6 +293,7 @@ namespace WzComparerR2.MapRender
                         fh.NextFH = nextFH;
                 }
             }
+            CacheFootholdLines();
         }
     }
 }

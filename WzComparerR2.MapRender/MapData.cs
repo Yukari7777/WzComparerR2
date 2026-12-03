@@ -37,6 +37,15 @@ namespace WzComparerR2.MapRender
         public Rectangle VRect { get; set; }
         public string MapMark { get; set; }
         public string Bgm { get; set; }
+        private readonly List<BgmRegion> bgmRegions = new List<BgmRegion>();
+        internal IReadOnlyList<BgmRegion> BgmRegions => this.bgmRegions;
+
+        internal sealed class BgmRegion
+        {
+            public Point LT;
+            public Point RB;
+            public string Bgm;
+        }
 
         public bool IsTown { get; set; }
         public bool CanFly { get; set; }
@@ -105,8 +114,9 @@ namespace WzComparerR2.MapRender
                 }
             }
         }
-        public Action<string> SoundEffPlayer;
+        public SoundEffectPlayer SoundEffPlayer;
         public Action<SceneItem> LoadSceneItemResource;
+        internal MapRenderTimer Timer { get; set; }
         public Action<string> ParticleLoadLogger;
 
         private readonly IRandom random;
@@ -115,6 +125,8 @@ namespace WzComparerR2.MapRender
         private List<Tuple<SceneItem, int, int>> moveLayerQueue = new();
         private List<Tuple<SceneItem, int>> addToLayerQueue = new();
         private List<SceneItem> removeFromLayerQueue = new();
+        private readonly List<MobProjectileItem> projectiles = new List<MobProjectileItem>();
+        private readonly Dictionary<int, Music.Handle> sharedMobSoundHandles = new Dictionary<int, Music.Handle>();
 
         public void Load(Wz_Node mapImgNode, ResourceLoader resLoader)
         {
@@ -128,6 +140,7 @@ namespace WzComparerR2.MapRender
             LoadIDOrName(mapImgNode);
             //加载基本信息
             LoadInfo(infoNode);
+            LoadBgmRegions();
             //读取link
             if (this.Link != null && !FindMapByID(this.Link.Value, out mapImgNode))
             {
@@ -250,6 +263,30 @@ namespace WzComparerR2.MapRender
             this.HideMinimap = infoNode.Nodes["hideMinimap"].GetValueEx(false);
             this.FieldLimit = infoNode.Nodes["fieldLimit"].GetValueEx(0);
             this.FieldScript = infoNode.Nodes["fieldScript"].GetValueEx<string>(null);
+        }
+
+        private void LoadBgmRegions()
+        {
+            this.bgmRegions.Clear();
+            if (this.ID / 100 != 9932670)
+            {
+                return;
+            }
+            var node = PluginManager.FindWz($@"Etc\MinigameClient.img\DimensionTower\fieldList\{this.ID}\bgmRegions")
+                ?? PluginManager.FindWz($@"Etc\MinigameClient.img\reverseDimensionTower\fieldList\{this.ID}\bgmRegions");
+            if (node == null)
+            {
+                return;
+            }
+            foreach (var region in node.Nodes)
+            {
+                this.bgmRegions.Add(new BgmRegion
+                {
+                    LT = region.FindNodeByPath("lt").GetValueEx<Wz_Vector>(new Wz_Vector(0, 0)).ToPoint(),
+                    RB = region.FindNodeByPath("rb").GetValueEx<Wz_Vector>(new Wz_Vector(0, 0)).ToPoint(),
+                    Bgm = region.FindNodeByPath("bgm").GetValueEx<string>("Bgm00/Silence")
+                });
+            }
         }
 
         private void LoadMinimap(Wz_Node miniMapNode, ResourceLoader resLoader)
@@ -405,7 +442,11 @@ namespace WzComparerR2.MapRender
                 }
 
                 // init controller
-                item.Controller = new BehaviorController(item, FootholdManager, movementEnabled: this.EnableMobMovement) { DownJumpEnabled = this.EnableMobDownJump };
+                item.Controller = new BehaviorController(item, FootholdManager, movementEnabled: this.EnableMobMovement)
+                {
+                    DownJumpEnabled = this.EnableMobDownJump,
+                    SwimEnabled = this.CanSwim
+                };
                 item.Controller.InitRandom(this.random);
                 if (!hs.Add(item.Controller.ID)) item.Controller.PlayRegenSound = false; // 소리 테러 방지
             }
@@ -851,7 +892,7 @@ namespace WzComparerR2.MapRender
                     if (mobNode != null)
                     {
                         life.LifeInfo = LifeInfo.CreateFromNode(mobNode);
-                        life.Controller.SetSpeed(life.LifeInfo.speed, life.LifeInfo.flySpeed, life.LifeInfo.chaseSpeed);
+                        life.Controller.SetLifeInfo(life.LifeInfo);
                     }
 
                     //获取link
@@ -878,7 +919,7 @@ namespace WzComparerR2.MapRender
                         {
                             (life.View.Animator as StateMachineAnimator)?.SetEffectData(effAniItem);
                         }
-                        AddMobAI(life);
+                        AddMobAI(life, CreateProjectileData(mobNode, resLoader));
                         life.Controller.InitFlyState();
                     }
                     break;
@@ -1407,10 +1448,73 @@ namespace WzComparerR2.MapRender
             }
         }
 
-        private void AddMobAI(LifeItem life)
+        private void AddMobAI(LifeItem life, IDictionary<string, MobProjectileItem.Definition> projectileData)
         {
-            var binding = new MobBehaviorBinding(life, PlaySoundEff, TrySummonMob, RequestMoveLayer, RequestRemoveFromLayer);
+            var binding = new MobBehaviorBinding(life, SoundEffPlayer, this.sharedMobSoundHandles, TrySummonMob, RequestMoveLayer, RequestRemoveFromLayer, projectileData, SpawnProjectile, this.Timer);
             binding.Bind();
+        }
+
+        private Dictionary<string, MobProjectileItem.Definition> CreateProjectileData(Wz_Node node, ResourceLoader resLoader)
+        {
+            var result = new Dictionary<string, MobProjectileItem.Definition>();
+            foreach (var action in node.Nodes)
+            {
+                Wz_Node infoNode = action.Nodes["info"];
+                if (infoNode == null) continue;
+
+                Wz_Node ballNode = infoNode?.Nodes["ball"];
+                if (ballNode == null) continue;
+
+                Wz_Vector sp = infoNode.FindNodeByPath(@"range\sp").GetValueEx<Wz_Vector>(null);
+                int range = infoNode.FindNodeByPath(@"range\r").GetValueEx<int>(0);
+                int speed = 200 * infoNode.Nodes["bulletSpeed"].GetValueEx<int>(100) / 100;
+                if (sp == null || range <= 0 || speed <= 0)
+                {
+                    continue;
+                }
+
+                var animation = resLoader.LoadAnimationData(ballNode) as FrameAnimationData;
+                if (animation == null || animation.Frames.Count == 0)
+                {
+                    continue;
+                }
+
+                result[action.Text] = new MobProjectileItem.Definition
+                {
+                    Animation = new RepeatableFrameAnimationData(animation.Frames),
+                    StartPoint = new Vector2(sp.X, sp.Y),
+                    Range = range,
+                    Speed = speed,
+                    AttackAfter = Math.Max(0, infoNode.Nodes["attackAfter"].GetValueEx<int>(0))
+                };
+            }
+            return result;
+        }
+
+
+        private void SpawnProjectile(BehaviorController owner, MobProjectileItem.Definition definition, TimeSpan elapsed)
+        {
+            var projectile = new MobProjectileItem(definition, owner);
+            projectile.Update(elapsed);
+            if (!projectile.IsExpired)
+            {
+                this.projectiles.Add(projectile);
+                this.addToLayerQueue.Add(Tuple.Create<SceneItem, int>(projectile, owner.CurLayerFoothold));
+            }
+        }
+
+        internal void UpdateProjectiles(TimeSpan elapsed)
+        {
+            for (int i = this.projectiles.Count - 1; i >= 0; i--)
+            {
+                var projectile = this.projectiles[i];
+                projectile.Update(elapsed);
+                if (projectile.IsExpired)
+                {
+                    RequestRemoveFromLayer(projectile);
+                    this.projectiles.RemoveAt(i);
+                }
+            }
         }
 
         private void AddNpcAI(StateMachineAnimator ani)
@@ -1445,11 +1549,6 @@ namespace WzComparerR2.MapRender
             }
         }
 
-        private void PlaySoundEff(int mobID, string path)
-        {
-            SoundEffPlayer?.Invoke($@"Sound\Mob.img\{mobID:D7}\" + path);
-        }
-
         public void TrySummonMob(BehaviorController controller)
         {
             if (controller == null || controller.BlockRevive) return;
@@ -1469,22 +1568,29 @@ namespace WzComparerR2.MapRender
             }
         }
 
-        public bool SummonMob(int id, int x, int y, int z0, int z1, int fh, bool flip, int? rx0 = null, int? rx1 = null, bool playRegenMotion = false)
+        public bool SummonMob(int id, int x, int y, int z0, int z1, int fh, bool flip, int? rx0 = null, int? rx1 = null, bool playRegenMotion = false, int count = 1)
         {
+            if (count <= 0) return false;
+
             var path = $@"Mob\{id:D7}.img";
             var mobNode = PluginManager.FindWz(path);
-            LifeItem mob = LifeItem.Create(id, LifeItem.LifeType.Mob, x, y, rx0, rx1, index: z1, flip: flip);
-            if (mobNode != null && mob != null)
+            if (mobNode == null) return false;
+
+            for (int i = 0; i < count; i++)
             {
+                LifeItem mob = LifeItem.Create(id, LifeItem.LifeType.Mob, x, y, rx0, rx1, index: z1, flip: flip);
                 // init controller
-                mob.Controller = new BehaviorController(mob, FootholdManager, movementEnabled: this.EnableMobMovement, summoned: true, playRegenMotion: playRegenMotion) { DownJumpEnabled = this.EnableMobDownJump };
+                mob.Controller = new BehaviorController(mob, FootholdManager, movementEnabled: this.EnableMobMovement, summoned: true, playRegenMotion: playRegenMotion)
+                {
+                    DownJumpEnabled = this.EnableMobDownJump,
+                    SwimEnabled = this.CanSwim
+                };
                 mob.Controller.InitRandom(this.random);
 
                 LoadSceneItemResource?.Invoke(mob);
                 RequestAddToLayer(mob, mob.Controller.CurLayerFoothold);
-                return true;
             }
-            else return false;
+            return true;
         }
 
         public void ResetAllMobs()
@@ -1630,7 +1736,7 @@ namespace WzComparerR2.MapRender
             {
                 SceneItem target = task.Item1;
                 int foothold = task.Item2;
-                if (target is LifeItem)
+                if (target is LifeItem || target is MobProjectileItem)
                 {
                     ContainerNode<FootholdItem> fhNode;
                     if (foothold != -1 && (fhNode = FindFootholdByID(foothold)) != null)
@@ -1654,7 +1760,7 @@ namespace WzComparerR2.MapRender
         {
             foreach (var target in removeFromLayerQueue)
             {
-                if (target is LifeItem life)
+                if (target is LifeItem || target is MobProjectileItem)
                 {
                     foreach (var fhNode in this.Scene.Layers.Nodes.OfType<LayerNode>()
                 .SelectMany(layerNode => layerNode.Foothold.Nodes).OfType<ContainerNode<FootholdItem>>())
