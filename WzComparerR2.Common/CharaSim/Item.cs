@@ -63,7 +63,8 @@ namespace WzComparerR2.CharaSim
         public static ItemType GetItemType(int code)
         {
             code = code / 10000;
-            if (code == 501) return ItemType.Cash;
+            if (code == 500) return ItemType.Pet;
+            if (code > 500 && code < 600) return ItemType.Cash;
             if (code == 910) return ItemType.CashPackage;
             code = code / 100 * 100;
             var type = (ItemType)(code);
