@@ -211,6 +211,7 @@ namespace WzComparerR2.CharaSim
         collabo,
         isAbleCustomIllust,
         activeSkillRing,
+        passiveSkillRing,
 
         //MSN专属属性
         blockUpgradeExtraOption,
