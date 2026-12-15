@@ -18,7 +18,7 @@ namespace WzComparerR2.MapRender.Particles
         public ParticleParameter Delay { get; set; }
         public ParticleParameter Duration { get; set; }
         public bool Loop { get; set; }
-        public bool LocalSpace { get; set; }
+        public int LocalSpaceMode { get; set; } = -1;
         public bool AnimateProperties { get; set; }
         public object Item { get; set; }
     }

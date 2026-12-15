@@ -374,7 +374,7 @@ namespace WzComparerR2.MapRender
                 {
                     this.particleMaterialRenderer = new ParticleMaterialRenderer(this.GraphicsDevice);
                 }
-                this.particleMaterialRenderer.Draw(particleSystem.ModularEffect, this.sprite, mesh.Position, this.matrix);
+                this.particleMaterialRenderer.Draw(particleSystem.ModularEffect, mesh.Position, this.matrix);
                 return;
             }
             if (particleSystem.Texture?.Texture != null)

@@ -1,16 +1,35 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 
 namespace WzComparerR2.MapRender.Particles
 {
     internal sealed class ParticleComputeParameters
     {
-        internal const int Resolution = 1024;
+        internal const int Resolution = 128;
+        private readonly ParticleInputs inputs;
+        private readonly int shaderStructVersion;
+        private readonly bool reserveCurveSlots;
+        private readonly ParticleProgramInfo updateProgram;
         // These orders are the compiled cm[] ABI, not the WZ property's insertion order.
         private static readonly Dictionary<string, ParameterData[]> ModuleParameters =
             new Dictionary<string, ParameterData[]>
         {
+            {
+                "event_generate_on_time", new[]
+                {
+                    new ParameterData("event_interval", 1),
+                    new ParameterData("event", 1)
+                }
+            },
+            {
+                "event_generate_on_distance", new[]
+                {
+                    new ParameterData("event_distance", 1),
+                    new ParameterData("event", 1)
+                }
+            },
             {
                 "shape_rectangle_easy", new[]
                 {
@@ -232,18 +251,32 @@ namespace WzComparerR2.MapRender.Particles
                 }
             }
         };
+        internal readonly List<ParticleParameter> Textures = new List<ParticleParameter>();
         internal readonly List<Vector4> Constants = new List<Vector4>();
         internal readonly List<Vector4[]> Curves = new List<Vector4[]>();
+        internal int PackedSlotCount { get; }
         internal int CurveRows => Math.Max(1, this.Curves.Count);
 
-        internal ParticleComputeParameters(ParticleDesc1 description)
+        internal ParticleComputeParameters(ParticleDesc1 description, ParticleInputs inputs = null)
         {
+            this.inputs = inputs ?? new ParticleInputs();
+            this.shaderStructVersion = description.ShaderStructVersion;
+            this.reserveCurveSlots = description.ShaderStructVersion == 2 && description.CurveSlotCount.HasValue;
+            this.updateProgram = description.UpdateProgram;
             var references = new List<int>();
             this.Add(description.Initializers, references);
             this.Add(description.Updaters, references);
             foreach (var material in description.Materials)
             {
                 this.Add(material.Modules, references);
+            }
+            if (description.ConstantSlotCount.HasValue && description.ConstantSlotCount.Value != this.Constants.Count)
+            {
+                throw new NotSupportedException("Particle constant_slot_count disagrees with packed parameters: " + description.Name);
+            }
+            if (description.CurveSlotCount.HasValue && description.CurveSlotCount.Value != this.Curves.Count)
+            {
+                throw new NotSupportedException("Particle curve_slot_count disagrees with reserved rows: " + description.Name);
             }
             foreach (int reference in references)
             {
@@ -252,14 +285,15 @@ namespace WzComparerR2.MapRender.Particles
                 value.Z = (value.Z + 0.5f) / this.CurveRows;
                 this.Constants[reference] = value;
             }
-            int required = description.UpdateProgram?.ParameterSlots ?? 0;
+            this.PackedSlotCount = this.Constants.Count;
+            int required = Math.Max(description.ConstantSlotCount ?? 0, description.UpdateProgram?.ParameterSlots ?? 0);
             foreach (var material in description.Materials)
             {
                 required = Math.Max(required, material.OutputProgram?.ParameterSlots ?? 0);
             }
             if (required > this.Constants.Count)
             {
-                System.Diagnostics.Trace.TraceWarning("Particle '{0}': padding missing shader parameters from {1} to {2} float4 slots.", description.Name, this.Constants.Count, required);
+                throw new NotSupportedException("Particle parameter layout is incomplete: " + description.Name + ", packed " + this.Constants.Count + ", required " + required);
             }
             while (this.Constants.Count < Math.Max(1, required))
             {
@@ -269,6 +303,34 @@ namespace WzComparerR2.MapRender.Particles
             {
                 throw new NotSupportedException("Particle parameter buffer exceeds the D3D11 constant-buffer limit.");
             }
+        }
+
+        internal static int CountSlots(List<ParticleModule> modules, int shaderStructVersion, ParticleProgramInfo program, int startSlot = 0)
+        {
+            int slots = 0;
+            foreach (var module in modules)
+            {
+                foreach (var parameter in ParametersFor(module))
+                {
+                    int components = parameter.Components;
+                    if (VectorPosition(module, parameter, shaderStructVersion, program, startSlot + slots))
+                    {
+                        components = 2;
+                    }
+                    slots += components == 0 ? 0 : components == 1 ? 1 : components <= 3 ? 2 : 3;
+                }
+            }
+            return slots;
+        }
+
+        private static bool VectorPosition(ParticleModule module, ParticleParameter parameter, int shaderStructVersion, ParticleProgramInfo program, int slot)
+        {
+            if (module.Name != "shape_edge_easy" || parameter.Components != 1
+                || !module.Parameters.TryGetValue("randomize_position", out var position) || !ReferenceEquals(parameter, position))
+            {
+                return false;
+            }
+            return shaderStructVersion == 2 || Regex.IsMatch(program?.Assembly ?? string.Empty, @"\bcb2\[" + (slot + 1) + @"\]\.(?:xy|zw)");
         }
 
         private static IEnumerable<ParticleParameter> ParametersFor(ParticleModule module)
@@ -318,10 +380,16 @@ namespace WzComparerR2.MapRender.Particles
         {
             foreach (var module in modules)
             {
-                foreach (var parameter in ParametersFor(module))
+                foreach (var source in ParametersFor(module))
                 {
+                    var parameter = source.Resolve(this.inputs);
+                    if (VectorPosition(module, source, this.shaderStructVersion, this.updateProgram, this.Constants.Count))
+                    {
+                        parameter = parameter.WithComponents(2);
+                    }
                     if (parameter.Mode == 4 && parameter.Components == 0)
                     {
+                        this.Textures.Add(source);
                         continue;
                     }
                     int mode = parameter.Mode == 6 ? 0 : parameter.Mode;
@@ -329,6 +397,7 @@ namespace WzComparerR2.MapRender.Particles
                     {
                         throw new NotSupportedException("Unsupported particle parameter format: " + module.Name);
                     }
+                    int curveStart = this.Curves.Count;
                     var meta = new Vector4(mode, 0, 0, 0);
                     if (mode == 2 || mode == 3)
                     {
@@ -341,12 +410,29 @@ namespace WzComparerR2.MapRender.Particles
                         meta.Y = parameter.Lower.X;
                         meta.Z = parameter.Upper.X;
                     }
+                    if (parameter.Components == 3 && mode != 2 && mode != 3)
+                    {
+                        meta.Y = parameter.Lower.X;
+                        meta.Z = parameter.Lower.Y;
+                        meta.W = parameter.Lower.Z;
+                    }
+                    if (this.reserveCurveSlots)
+                    {
+                        while (this.Curves.Count < curveStart + 2)
+                        {
+                            this.Curves.Add(new Vector4[Resolution]);
+                        }
+                    }
                     this.Constants.Add(meta);
                     if (parameter.Components == 2)
                     {
                         this.Constants.Add(new Vector4(parameter.Lower.X, parameter.Lower.Y, parameter.Upper.X, parameter.Upper.Y));
                     }
-                    else if (parameter.Components > 2)
+                    else if (parameter.Components == 3)
+                    {
+                        this.Constants.Add(parameter.Upper);
+                    }
+                    else if (parameter.Components == 4)
                     {
                         this.Constants.Add(parameter.Lower);
                         this.Constants.Add(parameter.Upper);
@@ -358,13 +444,8 @@ namespace WzComparerR2.MapRender.Particles
         private int AddCurve(ParticleParameter parameter, int set)
         {
             int index = this.Curves.Count;
-            var scale = parameter.GetCurveMultiplier(set);
-            var samples = new Vector4[Resolution];
-            for (int i = 0; i < samples.Length; i++)
-            {
-                samples[i] = parameter.SampleCurve(set, i / (float)(Resolution - 1)) * scale;
-            }
-            this.Curves.Add(samples);
+            this.Curves.Add(parameter.RasterizeCurve(set, Resolution));
+
             return index;
         }
     }

@@ -31,13 +31,14 @@ namespace WzComparerR2.MapRender.Particles
         public ParticleBlendFunc BlendFuncDst { get; set; }
 
         private AlphaPoint[] alphaPoints;
+        public ParticleInputs Inputs { get; } = new ParticleInputs();
         internal ModularParticleEffect ModularEffect { get; private set; }
 
         internal void LoadModularDescription(object description, GraphicsDevice graphics)
         {
             this.ModularEffect?.Dispose();
             this.ModularEffect = null;
-            this.ModularEffect = new ModularParticleEffect(description, graphics, this.Rand);
+            this.ModularEffect = new ModularParticleEffect(description, graphics, this.Rand, this.Inputs);
         }
 
         public void Dispose()
@@ -185,13 +186,14 @@ namespace WzComparerR2.MapRender.Particles
             //更新所有粒子
             if (pGroup.Particles.Count > 0)
             {
-                pGroup.Particles.ForEach(p =>
+                for (int i = 0; i < pGroup.Particles.Count; i++)
                 {
+                    var p = pGroup.Particles[i];
                     p.Time += time;
                     p.NormalizedTime = p.Life <= 0 ? 0 : (p.Time / p.Life);
                     if (p.NormalizedTime >= 1)
                     {
-                        return;
+                        continue;
                     }
 
                     //更新粒子
@@ -216,21 +218,26 @@ namespace WzComparerR2.MapRender.Particles
                         accDir = new Vector2((float)Math.Cos(radian), (float)Math.Sin(radian));
                         p.Pos += accDir * rad * time;
                     }
-                });
+                }
 
                 //回收粒子
-                pGroup.Particles.RemoveAll(p =>
+                int retained = 0;
+                for (int i = 0; i < pGroup.Particles.Count; i++)
                 {
+                    var p = pGroup.Particles[i];
                     if (p.NormalizedTime >= 1)
                     {
                         this.CollectParticle(p);
-                        return true;
                     }
                     else
                     {
-                        return false;
+                        pGroup.Particles[retained++] = p;
                     }
-                });
+                }
+                if (retained < pGroup.Particles.Count)
+                {
+                    pGroup.Particles.RemoveRange(retained, pGroup.Particles.Count - retained);
+                }
             }
         }
 
