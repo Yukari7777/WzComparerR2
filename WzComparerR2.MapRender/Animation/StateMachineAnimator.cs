@@ -298,6 +298,7 @@ namespace WzComparerR2.Animation
                 {
                     this.selectedIndex = value >= 0 && value < this.States.Count ? value : -1;
                     this.currentTime = 0;
+                    this.ResetSkeletonTransform();
                     this.animator.SelectedAnimationName = this.SelectedState == null ? null : this.animations[this.SelectedState];
                     this.UpdateBounds();
                 }
@@ -322,9 +323,30 @@ namespace WzComparerR2.Animation
                 return this.SelectedState == null ? null : this.animator.Skeleton;
             }
 
+            private void ResetSkeletonTransform()
+            {
+                if (this.animator.Skeleton is Spine.V2.Skeleton skeletonV2)
+                {
+                    skeletonV2.X = 0;
+                    skeletonV2.Y = 0;
+                    skeletonV2.FlipX = false;
+                }
+                else if (this.animator.Skeleton is Spine.Skeleton skeleton)
+                {
+                    skeleton.X = 0;
+                    skeleton.Y = 0;
+                    skeleton.ScaleX = 1;
+                }
+            }
+
             private void UpdateBounds(double? time = null)
             {
                 this.RenderBounds = this.SelectedState == null ? Rectangle.Empty : this.animationItem.Measure();
+                if (!this.bodyRects.Values.Any(rectFrames => rectFrames.Count > 0))
+                {
+                    this.bounds = this.RenderBounds;
+                    return;
+                }
                 if (this.SelectedState == null || !this.bodyRects.TryGetValue(this.SelectedState, out var frames))
                 {
                     return;
@@ -344,13 +366,13 @@ namespace WzComparerR2.Animation
                     return;
                 }
 
+                this.ResetSkeletonTransform();
                 int length = this.durations.TryGetValue(this.SelectedState, out var duration) && duration > 0 ? duration : this.animationItem.Length;
                 this.currentTime += deltaTime.TotalMilliseconds;
                 length = Math.Max(1, length);
                 bool ended = this.currentTime >= length;
                 if (ended)
                 {
-                    this.UpdateBounds(length);
                     this.currentTime %= length;
                     this.animationItem.Reset();
                     this.animationItem.Update(TimeSpan.FromMilliseconds(this.currentTime));
@@ -361,6 +383,7 @@ namespace WzComparerR2.Animation
                 }
                 if (ended)
                 {
+                    this.UpdateBounds(length);
                     this.AnimationEnd?.Invoke(this, EventArgs.Empty);
                 }
                 this.UpdateBounds();
