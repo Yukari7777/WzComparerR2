@@ -48,7 +48,7 @@ namespace WzComparerR2
             int x = config.OverlayWindowX?.Value ?? 0;
             int y = config.OverlayWindowY?.Value ?? 0;
             int height = config.OverlayWindowHeight?.Value ?? 0;
-            bool detached = config.OverlayPanelDetached?.Value ?? false;
+            bool detached = config.OverlayPanelDetached?.Value ?? true;
             this.pendingSplitterPosition = position > 0 ? Math.Max(OverlayEditorControl.MinimumPanelHeight, position) : OverlayEditorControl.DefaultSplitterPosition;
             this.pendingLocation = new Point(x, y);
             this.pendingHeight = height > 0 ? Math.Max(this.MinimumSize.Height, height) : 0;

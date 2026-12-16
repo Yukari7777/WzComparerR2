@@ -6,6 +6,11 @@ namespace WzComparerR2.Config
     [SectionName("WcR2.UIState")]
     public sealed class UIStateConfig : ConfigSectionBase<UIStateConfig>
     {
+        public UIStateConfig()
+        {
+            this.OverlayPanelDetached = true;
+        }
+
         [ConfigurationProperty("windowState")]
         public ConfigItem<int> WindowState
         {

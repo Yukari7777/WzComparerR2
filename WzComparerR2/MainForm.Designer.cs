@@ -2318,7 +2318,7 @@
             this.buttonItemGif2.SubItems.AddRange(new DevComponents.DotNetBar.BaseItem[] {
             this.itemContainer44});
             this.buttonItemGif2.SubItemsExpandWidth = 14;
-            this.buttonItemGif2.Text = "애니메이션 중첩";
+            this.buttonItemGif2.Text = "중첩";
             this.buttonItemGif2.Click += new System.EventHandler(this.buttonItemGif2_Click);
             // 
             // itemContainer36

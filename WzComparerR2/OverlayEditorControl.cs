@@ -66,7 +66,7 @@ namespace WzComparerR2
                 Dock = DockStyle.Fill
             };
 
-            var tools = new ToolStrip
+            var tools = new OverlayToolStrip
             {
                 Dock = DockStyle.Top,
                 GripStyle = ToolStripGripStyle.Hidden
@@ -514,6 +514,23 @@ namespace WzComparerR2
                 graphics.DrawLine(pen, 0, 3, 0, 7);
             }
             return image;
+        }
+
+        private sealed class OverlayToolStrip : ToolStrip
+        {
+            protected override void WndProc(ref Message m)
+            {
+                base.WndProc(ref m);
+
+                const int WM_MOUSEACTIVATE = 0x0021;
+                const int MA_ACTIVATEANDEAT = 2;
+                const int MA_ACTIVATE = 1;
+
+                if (m.Msg == WM_MOUSEACTIVATE && m.Result == new IntPtr(MA_ACTIVATEANDEAT))
+                {
+                    m.Result = new IntPtr(MA_ACTIVATE);
+                }
+            }
         }
 
         protected override void Dispose(bool disposing)
