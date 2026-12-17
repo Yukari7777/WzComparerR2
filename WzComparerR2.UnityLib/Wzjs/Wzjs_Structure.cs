@@ -49,6 +49,8 @@ namespace WzComparerR2.UnityLib.Wzjs
                 this.filesByNode.Add(this.Node, rootFile);
                 this.ImageCount = this.SoundImages.Count + this.Source.Catalog.Entries.Count(entry =>
                     entry.Value.ClassId == Unity.UnityClassIds.MonoBehaviour || entry.Value.ClassId == Unity.UnityClassIds.TextAsset);
+                this.ImageCount += this.Source.Catalog.Sound.Keys.Count(key =>
+                    !this.SoundImages.ContainsKey(key) && !this.Source.Catalog.Entries.ContainsKey(key));
             }
             catch
             {

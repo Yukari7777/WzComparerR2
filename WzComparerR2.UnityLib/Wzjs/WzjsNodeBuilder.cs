@@ -110,6 +110,19 @@ namespace WzComparerR2.UnityLib.Wzjs
                 image.Value = new Wzjs_Image(owner, owner.GetOrAddFile(category), image, key, 0);
             }
 
+            foreach (string key in source.Catalog.Sound.Keys)
+            {
+                string[] parts = key.Split('/');
+                Wz_Node category = root.Nodes[parts[0]] ?? root.Nodes.Add(parts[0]);
+                var file = owner.GetOrAddFile(category);
+                string name = parts[1].EndsWith(".img", StringComparison.OrdinalIgnoreCase) ? parts[1] : parts[1] + ".img";
+                Wz_Node image = category.Nodes[name] ?? category.Nodes.Add(name);
+                if (!(image.Value is Wzjs_Image))
+                {
+                    image.Value = new Wzjs_Image(owner, file, image, key, 0);
+                }
+            }
+
             foreach (var sheet in source.Catalog.Image.SheetsByPath.OrderBy(sheet => sheet.Key, StringComparer.Ordinal))
             {
                 string[] parts = sheet.Key.Split('/');

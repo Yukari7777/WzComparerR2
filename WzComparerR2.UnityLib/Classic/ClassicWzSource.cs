@@ -82,7 +82,11 @@ namespace WzComparerR2.UnityLib.Classic
 
         internal WzLib.Wz_Sound CreateSound(string key, WzLib.Wz_Image image)
         {
-            UnityEntryLocation location = this.Catalog.Entries[key];
+            return this.CreateSound(this.Catalog.Entries[key], image);
+        }
+
+        internal WzLib.Wz_Sound CreateSound(UnityEntryLocation location, WzLib.Wz_Image image)
+        {
             UnityAudioClipInfo clip = UnityObjectParsers.ParseAudioClip(this.ReadEntry(location), true);
             int duration = (int)Math.Round(clip.Length * 1000);
             return new WzLib.Wz_Sound(0, 0, duration, null, image)
@@ -243,6 +247,63 @@ namespace WzComparerR2.UnityLib.Classic
             Buffer.BlockCopy(payload, mono.HeaderLength, wzjsPayload, 0, wzjsPayload.Length);
             return WzjsParser.Parse(wzjsPayload, path => this.CreateCanvas(
                 path.Length == 0 ? imageKey : imageKey + "/" + path), target);
+        }
+
+        internal void PopulateSounds(Wz_Node target, string imageKey, Wz_Image image)
+        {
+            UnitySoundGroup group = this.Catalog.Sound.GetGroup(imageKey);
+            if (group == null)
+            {
+                return;
+            }
+            if (group.Metadata != null)
+            {
+                byte[] data = this.ReadEntry(group.Metadata);
+                UnityMonoBehaviourInfo mono = UnityObjectParsers.ParseMonoBehaviour(data, true);
+                byte[] payload = new byte[data.Length - mono.HeaderLength];
+                Buffer.BlockCopy(data, mono.HeaderLength, payload, 0, payload.Length);
+                Wz_Node metadata = WzjsParser.Parse(payload);
+                this.MergeSoundMetadata(metadata, target, group, image);
+            }
+            foreach (var clip in group.Clips)
+            {
+                Wz_Node node = target;
+                foreach (string part in clip.Key.Split('/'))
+                {
+                    node = node.Nodes[part] ?? node.Nodes.Add(part);
+                }
+                if (node.Value == null)
+                {
+                    node.Value = this.CreateSound(clip.Value, image);
+                }
+            }
+        }
+
+        private void MergeSoundMetadata(Wz_Node metadata, Wz_Node target, UnitySoundGroup group, Wz_Image image)
+        {
+            foreach (Wz_Node child in metadata.Nodes)
+            {
+                Wz_Node node = target.Nodes[child.Text] ?? target.Nodes.Add(child.Text);
+                if (node.Value == null)
+                {
+                    node.Value = child.Value;
+                }
+                this.MergeSoundMetadata(child, node, group, image);
+            }
+            if (metadata.Nodes["clip"]?.Value is string clip)
+            {
+                clip = clip.Replace('\\', '/');
+                int extension = clip.LastIndexOf('.');
+                if (extension >= 0)
+                {
+                    clip = clip.Substring(0, extension);
+                }
+                if (!group.Clips.TryGetValue(clip, out var location))
+                {
+                    throw new ClassicAssetException("사운드 clip을 찾을 수 없습니다: " + clip);
+                }
+                target.Value = this.CreateSound(location, image);
+            }
         }
     }
 }

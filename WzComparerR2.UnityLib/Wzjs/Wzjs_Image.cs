@@ -212,6 +212,7 @@ namespace WzComparerR2.UnityLib.Wzjs
                     {
                         WzjsNodeBuilder.AppendEntryContents(this.Node, this.structure.Source, this.CatalogKey);
                     }
+                    this.structure.Source.PopulateSounds(this.Node, this.CatalogKey, this);
                     this.AppendSprites();
                     this.extracted = true;
                     return true;

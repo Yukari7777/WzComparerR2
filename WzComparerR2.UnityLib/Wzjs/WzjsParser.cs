@@ -6,12 +6,12 @@ using WzComparerR2.WzLib;
 namespace WzComparerR2.UnityLib.Wzjs
 {
     /// <summary>
-    /// WZJS v5 解碼器（逆向定案）。
+    /// WZJS v4/v5/v6 解碼器。
     /// <para>輸入：MonoBehaviour raw payload bytes；輸出：<see cref="Wz_Node"/> 節點樹。</para>
     /// <para>
     /// 檔案佈局（全部 little-endian）：
     /// [0..4) nodeCount u32；[4..8) 常數 8；[8..144) 12 個 section 描述
-    /// （各 count u32 + offset u32）；[144..148) magic "WZJS"；[148..152) version（4 或 5）；
+    /// （各 count u32 + offset u32）；[144..148) magic "WZJS"；[148..152) version（4、5 或 6）；
     /// [152..) 節點記錄 nodeCount × 32 bytes，之後是各 section 資料、child order table
     /// 與字串池 A/B/C（所有 offset 一律以 magic 位置 144 為基準）。
     /// </para>
@@ -21,7 +21,7 @@ namespace WzComparerR2.UnityLib.Wzjs
     /// <para>
     /// section slot：slot0 = child order table（u32 陣列）、slot1 = type 3 的 u8、
     /// slot3 = type 5 的 u16、slot4 = type 6 的 i32、slot5 = type 7 的 i64、
-    /// slot6 = type 8 的 8 bytes/筆（2×f32）、slot7 = type 14 的 8 bytes/筆、
+    /// slot6 = type 8 的 4 bytes/筆（f32）、slot7 = type 14 的 8 bytes/筆、
     /// slot8 = type 9 的 f64；slot 2/9/10/11 全部樣本皆為空。
     /// </para>
     /// <para>
@@ -78,7 +78,7 @@ namespace WzComparerR2.UnityLib.Wzjs
                     Encoding.ASCII.GetString(data, MagicOffset, 4)));
             }
             uint version = U32At(data, 148);
-            if (version != 4 && version != 5)
+            if (version != 4 && version != 5 && version != 6)
             {
                 throw new WzjsException("지원하지 않는 버전: " + version);
             }
@@ -140,7 +140,7 @@ namespace WzComparerR2.UnityLib.Wzjs
             sectionEntrySizes[3] = 2;
             sectionEntrySizes[4] = 4;
             sectionEntrySizes[5] = 8;
-            sectionEntrySizes[6] = 8;
+            sectionEntrySizes[6] = 4;
             sectionEntrySizes[7] = 8;
             sectionEntrySizes[8] = 8;
             for (int slot = 0; slot < 12; slot++)
@@ -319,6 +319,7 @@ namespace WzComparerR2.UnityLib.Wzjs
                     return value.Integer;
                 case WzjsValueKind.Double:
                     return value.Real;
+                case WzjsValueKind.Float:
                 case WzjsValueKind.Float2:
                     return value.X;
                 case WzjsValueKind.Int2:
@@ -367,17 +368,8 @@ namespace WzComparerR2.UnityLib.Wzjs
 
                 case 8:
                 {
-                    uint a;
-                    uint b;
-                    ReadPair(data, sectionCounts[6], sectionOffsets[6], valueIndex, out a, out b);
-                    // 格式層無法區分 2×f32 與 2×i32（同一屬性名兩種寫法都存在）。
-                    // 啟發式：任一半字是 denormal（指數全 0 且非零）→ 整對視為 int bits；
-                    // 真實遊戲資料不會出現 denormal float。全量普查：2003 筆中僅 8 筆 int。
-                    bool denormal = IsDenormal(a) || IsDenormal(b);
-                    return denormal
-                        ? WzjsValue.FromInt2(unchecked((int)a), unchecked((int)b))
-                        : WzjsValue.FromFloat2(BitConverter.ToSingle(BitConverter.GetBytes(a), 0),
-                            BitConverter.ToSingle(BitConverter.GetBytes(b), 0));
+                    uint bits = ReadU32(data, sectionCounts[6], sectionOffsets[6], valueIndex);
+                    return WzjsValue.FromFloat(BitConverter.ToSingle(BitConverter.GetBytes(bits), 0));
                 }
 
                 case 9:
@@ -409,11 +401,6 @@ namespace WzComparerR2.UnityLib.Wzjs
                     throw new WzjsException(string.Format(
                         "未知的 type tag: {0}（node {1}）", typeTag, nodeIndex));
             }
-        }
-
-        private static bool IsDenormal(uint bits)
-        {
-            return bits != 0 && (bits & 0x7F800000) == 0;
         }
 
         private static string ReadPoolString(string[] pool, int index, int nodeIndex)

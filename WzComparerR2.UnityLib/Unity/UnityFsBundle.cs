@@ -80,6 +80,7 @@ namespace WzComparerR2.UnityLib.Unity
             }
             try
             {
+                source = AddressableShieldDataStream.WrapIfEncrypted(source);
                 return new UnityFsBundle(source, ownsSource);
             }
             catch

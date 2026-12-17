@@ -11,7 +11,7 @@ namespace WzComparerR2.UnityLib.Wzjs
     /// <item><term>5</term><description>u16（slot3 section）</description></item>
     /// <item><term>6</term><description>i32（slot4 section）</description></item>
     /// <item><term>7</term><description>i64（slot5 section）</description></item>
-    /// <item><term>8</term><description>8 bytes 數值對（slot6 section），通常是 2×f32</description></item>
+    /// <item><term>8</term><description>f32（slot6 section，每筆 4 bytes）</description></item>
     /// <item><term>9</term><description>f64（slot8 section，如 unitPrice）</description></item>
     /// <item><term>11</term><description>pool C 字串（如 z 圖層名、islot；對應舊版 WZ 的 String property）</description></item>
     /// <item><term>12</term><description>pool C uol 連結（對應舊版 WZ 的 Uol property）</description></item>
@@ -33,6 +33,7 @@ namespace WzComparerR2.UnityLib.Wzjs
         Vector,
         String,
         Uol,
+        Float,
     }
 
     /// <summary>
@@ -76,7 +77,7 @@ namespace WzComparerR2.UnityLib.Wzjs
             get { return this.real; }
         }
 
-        /// <summary>2×f32 / vector 的第一個分量。</summary>
+        /// <summary>f32 值或 2×f32 / vector 的第一個分量。</summary>
         public float X
         {
             get { return this.x; }
@@ -122,6 +123,11 @@ namespace WzComparerR2.UnityLib.Wzjs
         public static WzjsValue FromLong(long value)
         {
             return new WzjsValue(WzjsValueKind.Long, value, 0, 0, 0, null);
+        }
+
+        public static WzjsValue FromFloat(float value)
+        {
+            return new WzjsValue(WzjsValueKind.Float, 0, 0, value, 0, null);
         }
 
         public static WzjsValue FromFloat2(float x, float y)
@@ -210,6 +216,8 @@ namespace WzComparerR2.UnityLib.Wzjs
                     return this.integer.ToString(CultureInfo.InvariantCulture);
                 case WzjsValueKind.Double:
                     return this.real.ToString("R", CultureInfo.InvariantCulture);
+                case WzjsValueKind.Float:
+                    return this.x.ToString("R", CultureInfo.InvariantCulture);
                 case WzjsValueKind.Float2:
                 case WzjsValueKind.Vector:
                     return this.x.ToString("R", CultureInfo.InvariantCulture)

@@ -65,6 +65,7 @@ namespace WzComparerR2.UnityLib.Classic
         internal SortedDictionary<string, UnityPrefab> Prefabs { get; } = new SortedDictionary<string, UnityPrefab>(StringComparer.Ordinal);
 
         public UnityImageIndex Image { get; private set; }
+        internal UnitySoundIndex Sound { get; } = new UnitySoundIndex();
 
         /// <summary>掃描目錄下所有 .bundle，用每個 AssetBundle 物件的 m_Container 建索引。</summary>
         internal static ClassicCatalog Build(string rootDirectory, out List<UnityFsBundle> bundles)
@@ -268,6 +269,10 @@ namespace WzComparerR2.UnityLib.Classic
             {
                 return null;
             }
+            if (UnitySoundIndex.TryNormalizePath(path, out _, out string soundKey))
+            {
+                return soundKey;
+            }
             string lower = path.ToLowerInvariant();
             if (lower.StartsWith(JsonPrefix, StringComparison.Ordinal))
             {
@@ -469,8 +474,15 @@ namespace WzComparerR2.UnityLib.Classic
                         {
                             continue;
                         }
-                        this.Entries[key] = new UnityEntryLocation(
-                            bundleIndex, nodeIndex, absolute, obj.ByteSize, obj.ClassId);
+                        var location = new UnityEntryLocation(bundleIndex, nodeIndex, absolute, obj.ByteSize, obj.ClassId);
+                        if (UnitySoundIndex.TryNormalizePath(containerEntry.Path, out string region, out _))
+                        {
+                            this.Sound.Add(region, key, location);
+                        }
+                        else
+                        {
+                            this.Entries[key] = location;
+                        }
                     }
                 }
             }
