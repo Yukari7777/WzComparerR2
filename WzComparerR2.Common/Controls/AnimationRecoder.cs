@@ -381,7 +381,6 @@ namespace WzComparerR2.Controls
             }
 
             _eff.Dispose();
-            _rt2d?.Dispose();
             _sb.Dispose();
             _graphics.End(true);
         }

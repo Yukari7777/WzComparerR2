@@ -1036,7 +1036,7 @@ namespace WzComparerR2
                 this.pictureBoxEx1.AddHitboxOverlay(frameData);
             }
         }
-
+        
         private void buttonLoadMultiFrameAniList_Click(object sender, EventArgs e)
         {
             if (advTree3.SelectedNode == null)
