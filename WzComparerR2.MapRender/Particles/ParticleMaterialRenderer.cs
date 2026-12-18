@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -10,123 +11,128 @@ namespace WzComparerR2.MapRender.Particles
         private readonly GraphicsDevice graphics;
         private readonly Dictionary<int, BlendState> blends = new Dictionary<int, BlendState>();
         private Texture2D white;
+        private readonly Effect meshEffect;
+        private ParticleVertex[] vertices = new ParticleVertex[1024];
 
         internal ParticleMaterialRenderer(GraphicsDevice graphics)
         {
             this.graphics = graphics;
-        }
-
-        internal void Draw(ModularParticleEffect effect, SpriteBatch sprite, Vector2 position, Matrix camera)
-        {
-            foreach (var emitter in effect.Emitters)
+            using (var stream = typeof(ParticleMaterialRenderer).Assembly.GetManifestResourceStream("WzComparerR2.MapRender.Effects.Resources.Native.ParticleMesh.mgfxo"))
+            using (var reader = new BinaryReader(stream ?? throw new InvalidOperationException("Missing ParticleMesh.mgfxo.")))
             {
-                for (int materialIndex = 0; materialIndex < emitter.Description.Materials.Count; materialIndex++)
-                {
-                    var material = emitter.Description.Materials[materialIndex];
-                    var records = emitter.DrawRecords(materialIndex);
-                    var transform = (emitter.LocalSpace && !emitter.IsTrail ? emitter.Transform : Matrix.Identity) * Matrix.CreateTranslation(position.X, position.Y, 0) * camera;
-                    sprite.Begin(SpriteSortMode.Deferred, this.BlendFor(material), material.PixelPerfect ? SamplerState.PointClamp : SamplerState.LinearClamp,
-                        DepthStencilState.None, RasterizerState.CullNone, transformMatrix: transform);
-                    try
-                    {
-                        if (effect.Trails.TryGetValue(emitter, out var trail))
-                        {
-                            this.DrawTrail(sprite, records, trail.Connections, material);
-                        }
-                        else
-                        {
-                            this.DrawSprites(sprite, records, material);
-                        }
-                    }
-                    finally
-                    {
-                        sprite.End();
-                    }
-                }
+                this.meshEffect = new Effect(graphics, reader.ReadBytes((int)stream.Length));
             }
+            this.white = new Texture2D(graphics, 1, 1);
+            this.white.SetData(new[] { Color.White });
         }
 
-        private void DrawSprites(SpriteBatch sprite, ParticleDrawRecord[] records, ParticleMaterial material)
+        internal void Draw(ModularParticleEffect effect, Vector2 position, Matrix camera)
         {
-            var frame = material.Texture;
-            if (frame?.Texture == null)
+            if (effect.Emitters.Count == 0)
             {
                 return;
             }
-            var atlas = frame.AtlasRect ?? new Rectangle(0, 0, frame.Texture.Width, frame.Texture.Height);
-            int columns = Math.Max(1, (int)material.Grid.X), rows = Math.Max(1, (int)material.Grid.Y);
-            int width = atlas.Width / columns, height = atlas.Height / rows;
-            if (width <= 0 || height <= 0)
+            var projection = Matrix.CreateOrthographicOffCenter(0, this.graphics.Viewport.Width, this.graphics.Viewport.Height, 0, 0, 1);
+            var translation = Matrix.CreateTranslation(position.X, position.Y, 0);
+            var blend = this.graphics.BlendState;
+            var depth = this.graphics.DepthStencilState;
+            var raster = this.graphics.RasterizerState;
+            var texture0 = this.graphics.Textures[0];
+            var texture1 = this.graphics.Textures[1];
+            var sampler0 = this.graphics.SamplerStates[0];
+            var sampler1 = this.graphics.SamplerStates[1];
+            var indices = this.graphics.Indices;
+            try
             {
-                return;
+                this.graphics.DepthStencilState = DepthStencilState.None;
+                this.graphics.RasterizerState = RasterizerState.CullNone;
+                using (new ParticleComputeEmitter.ComputeScope(effect.Emitters[0].Context))
+                {
+                    foreach (var emitter in effect.Emitters)
+                    {
+                        for (int index = 0; index < emitter.Description.Materials.Count; index++)
+                        {
+                            var material = emitter.Description.Materials[index];
+                            if (material.Texture?.Texture != null || material.RendererName == "strip")
+                            {
+                                emitter.PrepareGeometry(index);
+                            }
+                        }
+                    }
+                    foreach (var emitter in effect.Emitters)
+                    {
+                        var transform = (emitter.LocalSpace && !emitter.IsTrail ? emitter.Transform : Matrix.Identity) * translation * camera * projection;
+                        var maskTransform = Matrix.Identity;
+                        if (!emitter.LocalSpace)
+                        {
+                            var world = emitter.Transform;
+                            maskTransform.M11 = world.M11; maskTransform.M12 = world.M21;
+                            maskTransform.M21 = world.M12; maskTransform.M22 = world.M22;
+                            maskTransform.M41 = -(world.M11 * world.M41 + world.M12 * world.M42);
+                            maskTransform.M42 = -(world.M21 * world.M41 + world.M22 * world.M42);
+                        }
+                        effect.Trails.TryGetValue(emitter, out var trail);
+                        for (int materialIndex = 0; materialIndex < emitter.Description.Materials.Count; materialIndex++)
+                        {
+                            var material = emitter.Description.Materials[materialIndex];
+                            var frame = material.Texture;
+                            var texture = frame?.Texture ?? (material.RendererName == "strip" ? this.white : null);
+                            if (texture == null)
+                            {
+                                continue;
+                            }
+                            var mesh = emitter.Geometry(materialIndex, trail?.Connections);
+                            if (mesh.Count == 0)
+                            {
+                                continue;
+                            }
+                            if (this.vertices.Length < mesh.Count)
+                            {
+                                Array.Resize(ref this.vertices, Math.Max(mesh.Count, this.vertices.Length * 2));
+                            }
+                            mesh.CopyTo(this.vertices);
+                            var atlas = frame?.AtlasRect ?? new Rectangle(0, 0, texture.Width, texture.Height);
+                            this.meshEffect.Parameters["Transform"].SetValue(transform);
+                            this.meshEffect.Parameters["MaskTransform"].SetValue(maskTransform);
+                            this.meshEffect.Parameters["SpriteTexture"].SetValue(texture);
+                            this.meshEffect.Parameters["WrapTexture"].SetValue(emitter.Description.ShaderStructVersion == 2 ? 0f : 1f);
+                            this.meshEffect.Parameters["TextureRect"].SetValue(new Vector4(atlas.X / (float)texture.Width, atlas.Y / (float)texture.Height,
+                                atlas.Width / (float)texture.Width, atlas.Height / (float)texture.Height));
+                            var desc = emitter.Description;
+                            var maskFrame = desc.MaskType == 0 || material.RendererName != "sprite" || emitter.IsTrail ? null : desc.MaskTexture;
+                            var mask = maskFrame?.Texture;
+                            var maskAtlas = maskFrame?.AtlasRect ?? new Rectangle(0, 0, mask?.Width ?? 1, mask?.Height ?? 1);
+                            this.meshEffect.Parameters["MaskTexture"].SetValue(mask ?? this.white);
+                            this.meshEffect.Parameters["MaskTextureRect"].SetValue(mask == null ? new Vector4(0, 0, 1, 1)
+                                : new Vector4(maskAtlas.X / (float)mask.Width, maskAtlas.Y / (float)mask.Height,
+                                    maskAtlas.Width / (float)mask.Width, maskAtlas.Height / (float)mask.Height));
+                            this.meshEffect.Parameters["MaskType"].SetValue(mask == null ? 0f : desc.MaskType);
+                            this.meshEffect.Parameters["MaskRect"].SetValue(desc.MaskRect);
+                            // Particle lighting inputs are not connected; render without light_enabled/light_multiplier color compensation.
+                            this.graphics.BlendState = this.BlendFor(material);
+                            this.graphics.SamplerStates[0] = material.PixelPerfect ? SamplerState.PointClamp : SamplerState.LinearClamp;
+                            this.graphics.SamplerStates[1] = SamplerState.LinearClamp;
+                            foreach (var pass in this.meshEffect.CurrentTechnique.Passes)
+                            {
+                                pass.Apply();
+                                this.graphics.DrawUserPrimitives(PrimitiveType.TriangleList, this.vertices, 0, mesh.Count / 3);
+                            }
+                        }
+                    }
+                }
             }
-            var origin = frame.Origin.ToVector2() / new Vector2(columns, rows);
-            foreach (var particle in records)
+            finally
             {
-                if (particle.Size == Vector2.Zero || !Finite(particle.Position) || !Finite(particle.Size) || float.IsNaN(particle.Rotation) || float.IsInfinity(particle.Rotation))
-                {
-                    continue;
-                }
-                // CS5 outputs animation cycles; the fractional part selects a cell in the sheet.
-                int frameCount = columns * rows;
-                float progress = float.IsNaN(particle.Frame) || float.IsInfinity(particle.Frame) ? 0 : Math.Max(0, particle.Frame);
-                int index = Math.Min(frameCount - 1, (int)((progress - Math.Floor(progress)) * frameCount));
-                var source = new Rectangle(atlas.X + index % columns * width, atlas.Y + index / columns * height, width, height);
-                var position = particle.Position + material.Offset;
-                if (material.PixelPerfect)
-                {
-                    position = new Vector2((float)Math.Round(position.X), (float)Math.Round(position.Y));
-                }
-                // CS5 scale has no texture aspect information. Use cell height as the shared reference axis.
-                var scale = particle.Size / height;
-                sprite.Draw(frame.Texture, position, source, new Color { PackedValue = particle.Color }, particle.Rotation,
-                    origin, scale, SpriteEffects.None, 0);
+                this.graphics.BlendState = blend;
+                this.graphics.DepthStencilState = depth;
+                this.graphics.RasterizerState = raster;
+                this.graphics.SamplerStates[0] = sampler0;
+                this.graphics.SamplerStates[1] = sampler1;
+                this.graphics.Textures[0] = texture0;
+                this.graphics.Textures[1] = texture1;
+                this.graphics.Indices = indices;
+                this.graphics.SetVertexBuffer(null);
             }
-        }
-
-        private void DrawTrail(SpriteBatch sprite, ParticleDrawRecord[] records, uint[] connections, ParticleMaterial material)
-        {
-            var texture = material.Texture?.Texture;
-            var source = material.Texture?.AtlasRect;
-            if (texture == null)
-            {
-                if (this.white == null)
-                {
-                    this.white = new Texture2D(this.graphics, 1, 1);
-                    this.white.SetData(new[] { Color.White });
-                }
-                texture = this.white;
-                source = null;
-            }
-            var rect = source ?? new Rectangle(0, 0, texture.Width, texture.Height);
-            for (int i = 1; i < records.Length; i++)
-            {
-                if (connections[i] == 0 || connections[i] != connections[i - 1])
-                {
-                    continue;
-                }
-                var a = records[i - 1];
-                var b = records[i];
-                if (!Finite(a.Position) || !Finite(b.Position) || !Finite(a.Size) || !Finite(b.Size))
-                {
-                    continue;
-                }
-                var delta = b.Position - a.Position;
-                float length = delta.Length();
-                float width = Math.Abs(a.Size.X + b.Size.X) * 0.5f;
-                if (length <= 0 || width <= 0 || rect.Width <= 0 || rect.Height <= 0)
-                {
-                    continue;
-                }
-                var color = Color.Lerp(new Color { PackedValue = a.Color }, new Color { PackedValue = b.Color }, 0.5f);
-                sprite.Draw(texture, a.Position + material.Offset, source, color, (float)Math.Atan2(delta.Y, delta.X),
-                    new Vector2(0, rect.Height * 0.5f), new Vector2(length / rect.Width, width / rect.Height), SpriteEffects.None, 0);
-            }
-        }
-
-        private static bool Finite(Vector2 value)
-        {
-            return !float.IsNaN(value.X) && !float.IsNaN(value.Y) && !float.IsInfinity(value.X) && !float.IsInfinity(value.Y);
         }
 
         private BlendState BlendFor(ParticleMaterial material)
@@ -173,6 +179,7 @@ namespace WzComparerR2.MapRender.Particles
             }
             this.blends.Clear();
             this.white?.Dispose();
+            this.meshEffect.Dispose();
         }
     }
 }

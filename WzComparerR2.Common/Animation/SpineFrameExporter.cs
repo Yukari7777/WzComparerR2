@@ -104,15 +104,14 @@ namespace WzComparerR2.Animation
                     Bounds = bounds,
                     InputFingerprint = fingerprint,
                 };
-                var recorder = new AnimationRecoder(graphicsService.GraphicsDevice);
-                recorder.Items.Add(animator);
-                recorder.ItemTimes.Add(Tuple.Create(0, durationMs));
-                recorder.GetMaxLength();
-                recorder.BackgroundColor = Color.Transparent;
-                recorder.Begin(bounds);
-                var frameFiles = new Dictionary<string, string>();
-                try
+                using (var recorder = new AnimationRecoder(graphicsService.GraphicsDevice))
                 {
+                    recorder.Items.Add(animator);
+                    recorder.ItemTimes.Add(Tuple.Create(0, durationMs));
+                    recorder.GetMaxLength();
+                    recorder.BackgroundColor = Color.Transparent;
+                    recorder.Begin(bounds);
+                    var frameFiles = new Dictionary<string, string>();
                     using var texture = new RenderTarget2D(graphicsService.GraphicsDevice, bounds.Width, bounds.Height,
                         false, SurfaceFormat.Bgra32, DepthFormat.None);
                     var pixels = new byte[checked(bounds.Width * bounds.Height * 4)];
@@ -153,10 +152,6 @@ namespace WzComparerR2.Animation
                         if (index == 0 || index + 1 == sampleTimes.Count || (index + 1) % fps == 0)
                             progress?.Invoke(index + 1, sampleTimes.Count);
                     }
-                }
-                finally
-                {
-                    recorder.End();
                 }
                 return result;
             }

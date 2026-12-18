@@ -6,6 +6,11 @@ namespace WzComparerR2.Config
     [SectionName("WcR2.UIState")]
     public sealed class UIStateConfig : ConfigSectionBase<UIStateConfig>
     {
+        public UIStateConfig()
+        {
+            this.OverlayPanelDetached = true;
+        }
+
         [ConfigurationProperty("windowState")]
         public ConfigItem<int> WindowState
         {
@@ -102,6 +107,41 @@ namespace WzComparerR2.Config
         {
             get { return (ConfigItem<int>)this["columnWidth9"]; }
             set { this["columnWidth9"] = value; }
+        }
+
+        [ConfigurationProperty("overlayPanelDetached")]
+        public ConfigItem<bool> OverlayPanelDetached
+        {
+            get { return (ConfigItem<bool>)this["overlayPanelDetached"]; }
+            set { this["overlayPanelDetached"] = value; }
+        }
+
+        [ConfigurationProperty("overlaySplitterPosition")]
+        public ConfigItem<int> OverlaySplitterPosition
+        {
+            get { return (ConfigItem<int>)this["overlaySplitterPosition"]; }
+            set { this["overlaySplitterPosition"] = value; }
+        }
+
+        [ConfigurationProperty("overlayWindowX")]
+        public ConfigItem<int> OverlayWindowX
+        {
+            get { return (ConfigItem<int>)this["overlayWindowX"]; }
+            set { this["overlayWindowX"] = value; }
+        }
+
+        [ConfigurationProperty("overlayWindowY")]
+        public ConfigItem<int> OverlayWindowY
+        {
+            get { return (ConfigItem<int>)this["overlayWindowY"]; }
+            set { this["overlayWindowY"] = value; }
+        }
+
+        [ConfigurationProperty("overlayWindowHeight")]
+        public ConfigItem<int> OverlayWindowHeight
+        {
+            get { return (ConfigItem<int>)this["overlayWindowHeight"]; }
+            set { this["overlayWindowHeight"] = value; }
         }
 
         [ConfigurationProperty("barLayout")]

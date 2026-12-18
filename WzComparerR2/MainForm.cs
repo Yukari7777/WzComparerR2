@@ -29,6 +29,7 @@ using WzComparerR2.Controls;
 using WzComparerR2.Encoders;
 using WzComparerR2.PluginBase;
 using WzComparerR2.WzLib;
+using WzComparerR2.UnityLib.Wzjs;
 
 namespace WzComparerR2
 {
@@ -38,6 +39,7 @@ namespace WzComparerR2
         {
             InitializeComponent();
             this.InitializeWzQueryControl();
+            this.overlayWindow = this.InitializeOverlayControl();
 #if NET6_0_OR_GREATER
             // https://learn.microsoft.com/en-us/dotnet/core/compatibility/fx-core#controldefaultfont-changed-to-segoe-ui-9pt
             this.Font = new Font("굴림", 9F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(129)));
@@ -46,6 +48,8 @@ namespace WzComparerR2
             this.MinimumSize = new Size(600, 450);
             advTree1.AfterNodeSelect += new AdvTreeNodeEventHandler(advTree1_AfterNodeSelect_2);
             advTree2.AfterNodeSelect += new AdvTreeNodeEventHandler(advTree2_AfterNodeSelect_2);
+            advTree2.BeforeExpand += PrefabTree_BeforeExpand;
+            advTree3.BeforeExpand += PrefabTree_BeforeExpand;
             //new ImageDragHandler(this.pictureBox1).AttachEvents();
             RegisterPluginEvents();
             createStyleItems();
@@ -76,6 +80,22 @@ namespace WzComparerR2
             this.RedirectToNode(wzNode);
         }
 
+        private OverlayEditorToolWindow InitializeOverlayControl()
+        {
+            var overlayEditor = new OverlayEditorControl(this.pictureBoxEx1, () => this.buttonHitboxOverlay_Click(this, EventArgs.Empty));
+            var previewHost = new Panel { Dock = DockStyle.Fill };
+            this.panelEx2.Controls.Remove(this.pictureBoxEx1);
+            previewHost.Controls.Add(this.pictureBoxEx1);
+            previewHost.Controls.Add(overlayEditor);
+            this.pictureBoxEx1.BringToFront();
+            this.panelEx2.Controls.Add(previewHost);
+            previewHost.BringToFront();
+            var window = new OverlayEditorToolWindow(this, previewHost, overlayEditor);
+            this.components.Add(window);
+            this.Shown += (sender, e) => window.RestoreLayout();
+            return window;
+        }
+
         List<Wz_Structure> openedWz;
         StringLinker stringLinker;
         HistoryList<Node> historyNodeList;
@@ -100,6 +120,8 @@ namespace WzComparerR2
 
         //compare
         Thread compareThread;
+
+        private readonly OverlayEditorToolWindow overlayWindow;
 
         private void initFields()
         {
@@ -191,6 +213,7 @@ namespace WzComparerR2
             UIStateConfig.Default.ColumnWidth8 = this.columnHeader8.Width;
             UIStateConfig.Default.ColumnWidth9 = this.columnHeader9.Width;
             UIStateConfig.Default.BarLayout = this.dotNetBarManager1.LayoutDefinition;
+            this.overlayWindow.SaveLayout(UIStateConfig.Default);
             ConfigManager.Save();
         }
 
@@ -198,6 +221,7 @@ namespace WzComparerR2
         {
             try
             {
+                this.overlayWindow.LoadLayout(UIStateConfig.Default);
                 this.WindowState = (FormWindowState)UIStateConfig.Default.WindowState.Value;
                 this.Size = new Size(UIStateConfig.Default.WindowWidth, UIStateConfig.Default.WindowHeight);
                 if (this.ribbonControl1.Expanded = UIStateConfig.Default.RibbonExpanded)
@@ -364,7 +388,10 @@ namespace WzComparerR2
             var containList = Enumerable.Repeat(false, clbRootNode.Items.Count).ToList();
             foreach (var wzs in this.openedWz)
             {
-                foreach (Wz_File file in wzs.wz_files)
+                var files = wzs.wz_files.Concat(wzs.UnitySources
+                    .OfType<UnityLib.Wzjs.Wzjs_Structure>()
+                    .SelectMany(source => source.Files));
+                foreach (Wz_File file in files)
                 {
                     if (file.Node.Nodes.Count > 0)
                     {
@@ -453,6 +480,17 @@ namespace WzComparerR2
                             {
                                 preSearch.Add(node);
                             }
+                        }
+                    }
+                }
+                foreach (var structure in preSearchWz)
+                {
+                    foreach (var unity in structure.UnitySources.OfType<UnityLib.Wzjs.Wzjs_Structure>())
+                    {
+                        foreach (var file in unity.Files)
+                        {
+                            if (file.Type == e.WzType && file.Node.Nodes.Count > 0)
+                                preSearch.Add(file.Node);
                         }
                     }
                 }
@@ -547,15 +585,27 @@ namespace WzComparerR2
         #endregion
 
         #region 读取wz相关方法
-        private Node createNode(Wz_Node wzNode)
+        private Node createNode(Wz_Node wzNode, bool isArchiveTree = false)
         {
             if (wzNode == null)
                 return null;
 
             Node parentNode = new Node(wzNode.Text) { Tag = new WeakReference(wzNode) };
+            if (isArchiveTree && wzNode.Value is Wz_Image)
+            {
+                parentNode.ExpandVisibility = eNodeExpandVisibility.Hidden;
+                return parentNode;
+            }
+
+            if (!isArchiveTree && wzNode.Value is UnityLib.Wzjs.Wzjs_Image prefab && prefab.IsPrefab)
+            {
+                parentNode.Nodes.Add(new Node("…"));
+                return parentNode;
+            }
+
             foreach (Wz_Node subNode in wzNode.Nodes)
             {
-                Node subTreeNode = createNode(subNode);
+                Node subTreeNode = createNode(subNode, isArchiveTree);
                 if (subTreeNode != null)
                     parentNode.Nodes.Add(subTreeNode);
             }
@@ -609,7 +659,8 @@ namespace WzComparerR2
                     if (frameAni.Data.Frames.Count == 1)
                     {
                         var png = frameAni.Data.Frames[0].Png;
-                        if (png != null && png.ActualPages > 1 && 0 <= selectedpage && selectedpage < png.ActualPages)
+                        if (png != null && png.ActualPages > 1 && 0 <= selectedpage && selectedpage < png.ActualPages
+                            && frameAni.Data.Frames[0].Page != selectedpage)
                         {
                             this.pictureBoxEx1.ShowImage(png, selectedpage);
                         }
@@ -764,157 +815,75 @@ namespace WzComparerR2
 
         private void buttonItemGif2_Click(object sender, EventArgs e)
         {
-            // code from buttonItemGif_Click()
-            // Todo: reimplement overall overlay feature
-            // keep each animation item instead of merge them into one
             if (advTree3.SelectedNode == null)
                 return;
 
             Wz_Node node = advTree3.SelectedNode.AsWzNode();
-            string aniName = "중첩_" + GetSelectedNodeImageName();
             if (this.pictureBoxEx1.IsPaused)
             {
                 ResumePictureBox();
             }
 
-            if (node.Value is Wz_Png)
+            AnimationItem item = null;
+            bool isPng = node.Value is Wz_Png;
+            if (isPng)
             {
                 var pngFrameData = this.pictureBoxEx1.LoadPngFrameAnimation(node);
 
                 if (pngFrameData != null)
                 {
-                    this.pictureBoxEx1.ShowOverlayAnimation(pngFrameData, isPngFrameAni: true);
-                    this.cmbItemAniNames.Items.Clear();
-                    this.cmbItemSkins.Visible = false;
-                    this.pictureBoxEx1.PictureName = aniName;
+                    item = new FrameAnimator(pngFrameData);
                 }
-
-                return;
             }
-            else if (node.Value is Wz_Video)
+            else if (node.Value is Wz_Video video)
             {
                 var origin = node.FindNodeByPath("origin").GetValueEx<Wz_Vector>(null);
-                var videoFrameData = this.pictureBoxEx1.LoadVideo(node.Value as Wz_Video, origin);
+                var videoFrameData = this.pictureBoxEx1.LoadVideo(video, origin);
 
                 if (videoFrameData != null)
                 {
-                    this.pictureBoxEx1.ShowOverlayAnimation(videoFrameData);
-                    this.cmbItemAniNames.Items.Clear();
-                    this.cmbItemSkins.Visible = false;
-                    this.pictureBoxEx1.PictureName = aniName;
+                    item = new FrameAnimator(videoFrameData);
                 }
-
-                return;
-            }
-
-            var spineDetectResult = SpineLoader.Detect(node);
-            if (spineDetectResult.Success)
-            {
-                var spineData = this.pictureBoxEx1.LoadSpineAnimation(spineDetectResult);
-
-                if (spineData != null)
-                {
-                    var aniItem = spineData.CreateAnimator() as AnimationItem;
-
-                    var frmOverlayAniOptions = new FrmOverlaySpineOptions(aniItem);
-                    var name = "";
-                    var skin = "";
-                    var delay = 0;
-
-                    if (frmOverlayAniOptions.ShowDialog() == DialogResult.OK)
-                    {
-                        frmOverlayAniOptions.GetValues(out name, out skin, out delay);
-                        this.pictureBoxEx1.ShowSpineOverlayAnimation(aniItem, delay);
-                        this.cmbItemAniNames.Items.Clear();
-                        this.cmbItemSkins.Visible = false;
-                        this.pictureBoxEx1.PictureName = $"{aniName}_{name}";
-                    }
-                    else
-                    {
-                        this.pictureBoxEx1.DisposeAnimationItem(aniItem);
-                    }
-
-                    /*
-                    var frameData = this.pictureBoxEx1.ConvertSpineToFrameAnimation(aniItem, delay);
-
-                    if (frameData != null)
-                    {
-                        this.pictureBoxEx1.ShowOverlayAnimation(frameData);
-                        this.cmbItemAniNames.Items.Clear();
-                        this.cmbItemSkins.Visible = false;
-                        this.pictureBoxEx1.PictureName = name;
-                    }
-                    */
-        }
-                return;
             }
             else
             {
-                var options = (sender == this.buttonOverlayExtractGifEx) ? FrameAnimationCreatingOptions.ScanAllChildrenFrames : default;
-                var frameData = this.pictureBoxEx1.LoadFrameAnimation(node, options);
-
-                if (frameData != null)
+                var spineDetectResult = SpineLoader.Detect(node);
+                if (spineDetectResult.Success)
                 {
-                    this.pictureBoxEx1.ShowOverlayAnimation(frameData);
-                    this.cmbItemAniNames.Items.Clear();
-                    this.cmbItemSkins.Visible = false;
-                    this.pictureBoxEx1.PictureName = aniName;
+                    var spineData = this.pictureBoxEx1.LoadSpineAnimation(spineDetectResult);
+
+                    if (spineData != null)
+                    {
+                        item = spineData.CreateAnimator() as AnimationItem;
+                    }
                 }
                 else
                 {
-                    var multiData = this.pictureBoxEx1.LoadMultiFrameAnimation(node);
+                    var options = (sender == this.buttonOverlayExtractGifEx) ? FrameAnimationCreatingOptions.ScanAllChildrenFrames : default;
+                    var frameData = this.pictureBoxEx1.LoadFrameAnimation(node, options);
 
-                    if (multiData != null)
+                    if (frameData != null)
                     {
-                        var aniItem = new MultiFrameAnimator(multiData);
-
-                        var frmOverlayAniOptions = new FrmOverlaySpineOptions(aniItem);
-                        var name = "";
-                        var skin = "";
-                        var delay = 0;
-
-                        if (frmOverlayAniOptions.ShowDialog() == DialogResult.OK)
-                        {
-                            frmOverlayAniOptions.GetValues(out name, out skin, out delay);
-
-                            foreach (var kv_frames in aniItem.Data.Frames)
-                            {
-                                var selectedFrameData = new FrameAnimationData(kv_frames.Value);
-                                if (kv_frames.Key == name)
-                                {
-                                    this.pictureBoxEx1.ShowOverlayAnimation(new FrameAnimationData(aniItem.Data.Frames[name]), multiFrameInfo: name);
-                                    this.cmbItemAniNames.Items.Clear();
-                                    this.cmbItemSkins.Visible = false;
-                                    this.pictureBoxEx1.PictureName = $"{aniName}_{name}";
-                                }
-                                else
-                                {
-                                    this.pictureBoxEx1.DisposeAnimationItem(new FrameAnimator(selectedFrameData));
-                                }
-                            }
-                        }
-                        else
-                        {
-                            this.pictureBoxEx1.DisposeAnimationItem(aniItem);
-                        }
-
-                        /*
-                        foreach (var kv_frames in multiData.Frames)
-                        {
-                            var selectedFrameData = new FrameAnimationData(kv_frames.Value);
-
-                            this.pictureBoxEx1.ShowOverlayAnimation(selectedFrameData, multiFrameInfo: kv_frames.Key);
-                        }
-                        this.cmbItemAniNames.Items.Clear();
-                        this.cmbItemSkins.Visible = false;
-                        this.pictureBoxEx1.PictureName = aniName;
-                        */
+                        item = new FrameAnimator(frameData);
                     }
+                    else
+                    {
+                        var multiData = this.pictureBoxEx1.LoadMultiFrameAnimation(node);
 
-                    return;
+                        if (multiData != null)
+                        {
+                            item = new MultiFrameAnimator(multiData);
+                        }
+                    }
                 }
             }
-            //this.pictureBoxEx1.PictureName = aniName;
+
+            if (item != null)
+            {
+                this.pictureBoxEx1.AddOverlayLayer(item, node.FullPathToFile, node.Text, isPng);
+                this.cmbItemAniNames.Items.Clear();
+                this.cmbItemSkins.Visible = false;
+            }
         }
 
         private void buttonMergeChatBalloonRing_Click(object sender, EventArgs e)
@@ -934,48 +903,18 @@ namespace WzComparerR2
 
             try
             {
-                if (!this.pictureBoxEx1.ShowChatBalloonRingOverlay(multiData))
+                if (!this.pictureBoxEx1.ShowChatBalloonRingOverlay(multiData, node.FullPathToFile))
                 {
                     MessageBoxEx.Show("필수 멀티프레임(nw, n, ne, w, c, e, sw, s, se)이 모두 있어야 합니다.", "말풍선 반지 합치기");
                     return;
                 }
                 this.cmbItemAniNames.Items.Clear();
                 this.cmbItemSkins.Visible = false;
-                this.pictureBoxEx1.PictureName = "중첩_" + GetSelectedNodeImageName();
             }
             finally
             {
                 this.pictureBoxEx1.DisposeAnimationItem(new MultiFrameAnimator(multiData));
             }
-        }
-
-        private void OverlayMultiFrameWithKey(object sender, EventArgs e)
-        {
-            if (advTree3.SelectedNode == null)
-                return;
-
-            Wz_Node node = advTree3.SelectedNode.AsWzNode();
-            string aniName = "중첩_" + GetSelectedNodeImageName();
-
-            if ((sender as ButtonItem).Name != aniName)
-            {
-                MessageBoxEx.Show("로드된 멀티프레임 목록과 현재 선택된 노드가 일치하지 않습니다.", "오류");
-                return;
-            }
-
-            var multiData = this.pictureBoxEx1.LoadMultiFrameAnimation(node);
-            var key = (sender as ButtonItem).Text;
-
-            if (multiData != null && multiData.Frames.ContainsKey(key))
-            {
-                var selectedFrameData = new FrameAnimationData(multiData.Frames[key]);
-                this.pictureBoxEx1.ShowOverlayAnimation(selectedFrameData, multiFrameInfo: key);
-                this.cmbItemAniNames.Items.Clear();
-                this.cmbItemSkins.Visible = false;
-                this.pictureBoxEx1.PictureName = aniName;
-            }
-
-            return;
         }
 
         private string GetSelectedNodeImageName()
@@ -1032,41 +971,11 @@ namespace WzComparerR2
             if (this.pictureBoxEx1.ShowOverlayAni)
             {
                 Wz_Node node = advTree3.SelectedNode?.AsWzNode() ?? null;
-                var frameData = this.pictureBoxEx1.LoadFrameAnimation(node, loadTexture: false);
-                this.pictureBoxEx1.AddHitboxOverlay(frameData);
+                var frameData = node == null ? null : this.pictureBoxEx1.LoadFrameAnimation(node, loadTexture: false);
+                this.pictureBoxEx1.AddHitboxOverlay(frameData, node?.FullPathToFile);
             }
         }
         
-        private void buttonLoadMultiFrameAniList_Click(object sender, EventArgs e)
-        {
-            if (advTree3.SelectedNode == null)
-                return;
-
-            Wz_Node node = advTree3.SelectedNode.AsWzNode();
-            string aniNameKey = "중첩_" + GetSelectedNodeImageName();
-
-            if ((sender as ButtonItem).Name == aniNameKey)
-            {
-                return;
-            }
-
-            this.buttonLoadMultiFrameAniList.SubItems.Clear();
-            (sender as ButtonItem).Name = aniNameKey;
-
-            var list = MultiFrameAnimationData.CreateListFromNode(node, PluginBase.PluginManager.FindWz);
-            if (list.Count > 0)
-            {
-                this.buttonLoadMultiFrameAniList.SubItems.AddRange(list.Select(item =>
-                {
-                    var buttonItem = new DevComponents.DotNetBar.ButtonItem();
-                    buttonItem.Name = aniNameKey;
-                    buttonItem.Text = item;
-                    buttonItem.Click += new System.EventHandler(this.OverlayMultiFrameWithKey);
-                    return buttonItem as BaseItem;
-                }).ToArray());
-            }
-        }
-
         private void buttonItemAutoSave_Click(object sender, EventArgs e)
         {
             ConfigManager.Reload();
@@ -1204,6 +1113,15 @@ namespace WzComparerR2
 
             var aniItem = this.pictureBoxEx1.Items;
             var aniItemTime = this.pictureBoxEx1.ItemTimes;
+            if (this.pictureBoxEx1.ShowOverlayAni)
+            {
+                var visibleLayers = aniItem.OfType<OverlayAnimator>().Where(layer => layer.IsVisible).ToArray();
+                if (visibleLayers.Length == 1 && IsStaticOverlayImage(visibleLayers[0]))
+                {
+                    this.OnSaveAnimationPngFile(visibleLayers[0], options);
+                    return;
+                }
+            }
             var frameData = (aniItem?.FirstOrDefault(item => item is FrameAnimator) as FrameAnimator)?.Data;
             if (aniItem.Count == 1 && frameData != null && frameData.Frames.Count == 1
                 && frameData.Frames[0].A0 == 255 && frameData.Frames[0].A1 == 255 && (frameData.Frames[0].Delay == 0 || pictureBoxEx1.ShowOverlayAni))
@@ -1223,13 +1141,66 @@ namespace WzComparerR2
             }
         }
 
+        private static bool IsStaticOverlayImage(OverlayAnimator layer)
+        {
+            if (!(layer.Source is FrameAnimator frame) || frame.Data.Frames.Count != 1)
+            {
+                return false;
+            }
+
+            var options = layer.Options;
+            var image = frame.Data.Frames[0];
+            return image.A0 == image.A1
+                && options.AniOffset == 0
+                && options.MaskingType == OverlayMaskingType.None
+                && layer.MovementLength == 0
+                && layer.RotationLength == 0
+                && (!options.ScaleGradation || options.Scale == options.ScaleDst)
+                && (!options.AlphaGradation || options.Alpha == options.AlphaDst);
+        }
+
+        private string GetPictureSaveName()
+        {
+            if (this.pictureBoxEx1.ShowOverlayAni)
+            {
+                var layer = this.pictureBoxEx1.Items.OfType<OverlayAnimator>().LastOrDefault(item => item.IsVisible);
+                if (layer == null)
+                {
+                    return "중첩";
+                }
+                string name = layer.Name;
+                if (!string.IsNullOrEmpty(layer.SourcePath))
+                {
+                    string[] parts = layer.SourcePath.Split('\\', '/');
+                    int start = 0;
+                    if (ImageHandlerConfig.Default.ImageNameMethod.Value != ImageNameMethod.PathToWz)
+                    {
+                        int imageIndex = Array.FindIndex(parts, part => part.EndsWith(".img", StringComparison.OrdinalIgnoreCase));
+                        if (imageIndex >= 0)
+                        {
+                            start = imageIndex;
+                        }
+                    }
+                    name = string.Join(".", parts.Skip(start));
+                }
+                return "중첩_" + name;
+            }
+            return this.pictureBoxEx1.PictureName;
+        }
+
         private void OnSavePngFile(Frame frame, string captureTime = "")
         {
+            if (frame.Png is UnityLib.Wzjs.UnityCanvas canvas && canvas.IsPageEmpty(frame.Page))
+            {
+                this.labelItemStatus.Text = "빈 텍스처 (0×0): 저장할 이미지가 없습니다.";
+                return;
+            }
+
             if (frame.Png != null)
             {
                 var config = ImageHandlerConfig.Default;
                 int page = frame.Page;
-                string pngFileName = pictureBoxEx1.PictureName + (frame.Png.ActualPages > 1 ? $".{page}" : null) + ".png";
+                string pngFileName = this.GetPictureSaveName() + (frame.Png.ActualPages > 1 ? $".{page}" : null) + ".png";
 
                 if (config.AutoSaveEnabled)
                 {
@@ -1258,7 +1229,7 @@ namespace WzComparerR2
             else if ((pictureBoxEx1.ShowOverlayAni || !string.IsNullOrEmpty(captureTime)) && frame.Texture != null) // 애니메이션 중첩
             {
                 var config = ImageHandlerConfig.Default;
-                string pngFileName = string.IsNullOrEmpty(captureTime) ? pictureBoxEx1.PictureName + ".png" : $"{pictureBoxEx1.PictureName}_{captureTime}.png";
+                string pngFileName = string.IsNullOrEmpty(captureTime) ? this.GetPictureSaveName() + ".png" : $"{this.GetPictureSaveName()}_{captureTime}.png";
 
                 if (config.AutoSaveEnabled)
                 {
@@ -1303,8 +1274,8 @@ namespace WzComparerR2
         private void OnSaveAnimationPngFile(AnimationItem aniItem, bool options)
         {
             var config = ImageHandlerConfig.Default;
-            string aniName = this.cmbItemAniNames.SelectedItem as string;
-            string pngFileName = pictureBoxEx1.PictureName
+            string aniName = this.pictureBoxEx1.ShowOverlayAni ? null : this.cmbItemAniNames.SelectedItem as string;
+            string pngFileName = this.GetPictureSaveName()
                 + (string.IsNullOrEmpty(aniName) ? "" : ("." + aniName))
                 + ".png";
 
@@ -1342,8 +1313,8 @@ namespace WzComparerR2
             using var encoder = AnimateEncoderFactory.CreateEncoder(config);
             var cap = encoder.Compatibility;
 
-            string aniName = this.cmbItemAniNames.SelectedItem as string;
-            string aniFileName = pictureBoxEx1.PictureName
+            string aniName = this.pictureBoxEx1.ShowOverlayAni ? null : this.cmbItemAniNames.SelectedItem as string;
+            string aniFileName = this.GetPictureSaveName()
                     + (string.IsNullOrEmpty(aniName) ? "" : ("." + aniName))
                     + cap.DefaultExtension;
 
@@ -1396,6 +1367,20 @@ namespace WzComparerR2
             }
         }
 
+        private void btnItemOpenUnityFolder_Click(object sender, EventArgs e)
+        {
+            using (var dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "Maplestory_Classic_Data 또는 Unity 번들 폴더를 선택하세요.";
+                dialog.ShowNewFolderButton = false;
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    string path = dialog.SelectedPath;
+                    Task.Run(() => openWz(path));
+                }
+            }
+        }
+
         private async void openWz(string wzFilePath)
         {
             foreach (Wz_Structure wzs in openedWz)
@@ -1417,6 +1402,7 @@ namespace WzComparerR2
             try
             {
                 btnItemOpenWz.Enabled = false;
+                btnItemOpenUnityFolder.Enabled = false;
                 btnItemOpenImg.Enabled = false;
                 buttonItemClose.Enabled = false;
                 buttonItemCloseAll.Enabled = false;
@@ -1424,7 +1410,26 @@ namespace WzComparerR2
                 buttonItemSearchString.Enabled = false;
                 galleryContainerRecent.Enabled = false;
                 string[] msFileExtensions = { ".ms", ".mn" };
-                if (msFileExtensions.Any(ext => string.Equals(Path.GetExtension(wzFilePath), ext, StringComparison.OrdinalIgnoreCase)))
+                bool isUnityFolder = Directory.Exists(wzFilePath);
+                if (isUnityFolder)
+                {
+                    var file = UnityLib.Wzjs.Wzjs_Structure.Open(wzFilePath, wz, openedWz.SelectMany(opened => opened.UnitySources.OfType<UnityLib.Wzjs.Wzjs_Structure>()));
+                    if (file == null)
+                    {
+                        labelItemStatus.Text = "이미 열린 Unity 번들 폴더입니다.";
+                        return;
+                    }
+
+                    wz.UnitySources.Add(file);
+                    wz.WzNode = file.Node;
+                    wz.img_number = file.ImageCount;
+                }
+                else if (string.Equals(Path.GetExtension(wzFilePath), ".bundle", StringComparison.OrdinalIgnoreCase))
+                {
+                    MessageBoxEx.Show("Unity 폴더 열기에서 번들 폴더를 선택하세요.");
+                    return;
+                }
+                else if (msFileExtensions.Any(ext => string.Equals(Path.GetExtension(wzFilePath), ext, StringComparison.OrdinalIgnoreCase)))
                 {
                     wz.LoadMsFile(wzFilePath);
                 }
@@ -1455,7 +1460,7 @@ namespace WzComparerR2
                 {
                     sortWzNode(wz.WzNode);
                 }
-                Node node = createNode(wz.WzNode);
+                Node node = createNode(wz.WzNode, isArchiveTree: true);
                 node.Expand();
                 advTree1.Nodes.Add(node);
                 this.openedWz.Add(wz);
@@ -1465,7 +1470,7 @@ namespace WzComparerR2
                 UpdateLanguageCombobox();
                 if (!this.stringLinker.HasValues)
                 {
-                    UpdateStringLinker(null, (this.comboBoxItemPrefLan.SelectedItem as DevComponents.Editors.ComboItem).Tag as Wz_Node, doStopWatch: false);
+                    UpdateStringLinker(null, (this.comboBoxItemPrefLan.SelectedItem as DevComponents.Editors.ComboItem)?.Tag as Wz_Node, doStopWatch: false);
                     //this.stringLinker.Load(findStringWz(), findItemWz(), findEtcWz(), findQuestWz());
                 }
                 QueryPerformance.End();
@@ -1493,6 +1498,7 @@ namespace WzComparerR2
             finally
             {
                 btnItemOpenWz.Enabled = true;
+                btnItemOpenUnityFolder.Enabled = true;
                 btnItemOpenImg.Enabled = true;
                 buttonItemClose.Enabled = true;
                 buttonItemCloseAll.Enabled = true;
@@ -1538,6 +1544,7 @@ namespace WzComparerR2
             try
             {
                 btnItemOpenWz.Enabled = false;
+                btnItemOpenUnityFolder.Enabled = false;
                 btnItemOpenImg.Enabled = false;
                 buttonItemClose.Enabled = false;
                 buttonItemCloseAll.Enabled = false;
@@ -1546,7 +1553,7 @@ namespace WzComparerR2
                 galleryContainerRecent.Enabled = false;
                 wz.LoadImg(imgFileName);
 
-                Node node = createNode(wz.WzNode);
+                Node node = createNode(wz.WzNode, isArchiveTree: true);
                 node.Expand();
                 advTree1.Nodes.Add(node);
                 this.openedWz.Add(wz);
@@ -1567,6 +1574,7 @@ namespace WzComparerR2
             finally
             {
                 btnItemOpenWz.Enabled = true;
+                btnItemOpenUnityFolder.Enabled = true;
                 btnItemOpenImg.Enabled = true;
                 buttonItemClose.Enabled = true;
                 buttonItemCloseAll.Enabled = true;
@@ -1594,13 +1602,14 @@ namespace WzComparerR2
                 return;
             }
 
+            var unityFile = baseWzNode.AsWzNode()?.Value as UnityLib.Wzjs.Wzjs_File;
             Wz_File wz_f = advTree1.SelectedNode.AsWzNode()?.GetNodeWzFile();
-            if (wz_f == null)
+            if (wz_f == null && unityFile == null)
             {
                 MessageBoxEx.Show("올바른 wz 파일을 선택하세요.", "오류");
                 return;
             }
-            Wz_Structure wz = wz_f.WzStructure;
+            Wz_Structure wz = unityFile?.WzStructure ?? wz_f.WzStructure;
 
             advTree1.Nodes.Remove(baseWzNode);
 
@@ -1609,14 +1618,14 @@ namespace WzComparerR2
             Wz_Image image = null;
             if (advTree2.Nodes.Count > 0
                 && (image = advTree2.Nodes[0].AsWzNode()?.GetValue<Wz_Image>()) != null
-                && image.WzFile.WzStructure == wz)
+                && (image.WzFile ?? image.OwnerNode.GetNodeWzFile())?.WzStructure == wz)
             {
                 advTree2.Nodes.Clear();
             }
 
             if (advTree3.Nodes.Count > 0
                 && (image = advTree3.Nodes[0].AsWzNode()?.GetNodeWzImage()) != null
-                && image.WzFile.WzStructure == wz)
+                && (image.WzFile ?? image.OwnerNode.GetNodeWzFile())?.WzStructure == wz)
             {
                 advTree3.Nodes.Clear();
             }
@@ -1693,7 +1702,7 @@ namespace WzComparerR2
             if (this.openedWz.Count == 0) return;
 
             Wz_Node language = PluginManager.FindWz(Wz_Type.Language) ?? PluginManager.FindWz(Wz_Type.Etc)?.FindNodeByPath("Language");
-            if (language != null)
+            if (language?.Nodes.Count > 0)
             {
                 this.comboBoxItemPrefLan.Items.AddRange(language.Nodes.Select(n =>
                 {
@@ -1704,6 +1713,28 @@ namespace WzComparerR2
                 }).ToArray());
                 this.comboBoxItemPrefLan.Enabled = true;
                 this.buttonItemApplyPrefLan.Enabled = true;
+            }
+            else
+            {
+                var stringRoot = PluginManager.FindWz(Wz_Type.String);
+                if (stringRoot != null)
+                {
+                    this.comboBoxItemPrefLan.Items.AddRange(stringRoot.Nodes
+                        .Where(n => n.Text.Length == 2 && n.Value == null && n.Nodes.Count > 0)
+                        .Select(n =>
+                        {
+                            var item = new DevComponents.Editors.ComboItem();
+                            item.Text = n.Text;
+                            item.Tag = null;
+                            return item;
+                        }).ToArray());
+                }
+                if (this.comboBoxItemPrefLan.Items.Count > 1)
+                {
+                    this.comboBoxItemPrefLan.Items.RemoveAt(0);
+                    this.comboBoxItemPrefLan.Enabled = true;
+                    this.buttonItemApplyPrefLan.Enabled = true;
+                }
             }
 
             ConfigManager.Reload();
@@ -1726,9 +1757,26 @@ namespace WzComparerR2
             Wz_Node questNode = updateNode?.FindNodeByPath("Quest") ?? updateNode?.FindNodeByPath("Quest.img", true);
             Wz_Node reactorNode = updateNode?.FindNodeByPath("Reactor") ?? updateNode?.FindNodeByPath("Reactor.img", true);
 
+            string langType = (this.comboBoxItemPrefLan.SelectedItem as DevComponents.Editors.ComboItem)?.Text;
+            if (!string.IsNullOrEmpty(langType) && langType != "기본")
+            {
+                if (stringWzFile?.Node?.FindNodeByPath(langType) is Wz_Node stringLangNode && stringLangNode != null)
+                {
+                    updateNode = null;
+                }
+                else
+                {
+                    langType = null;
+                }
+            }
+            else
+            {
+                langType = null;
+            }
+
             if (doStopWatch) QueryPerformance.Start();
             this.stringLinker.Clear();
-            bool r = this.stringLinker.Load(stringWzFile, itemWzFile, etcWzFile, questWzFile, reactorWzFile);
+            bool r = this.stringLinker.Load(stringWzFile, itemWzFile, etcWzFile, questWzFile, reactorWzFile, langType);
             if (updateNode != null)
             {
                 r = stringLinker.Update(stringNode, itemNode, etcNode, questNode, reactorNode);
@@ -1824,7 +1872,7 @@ namespace WzComparerR2
                 listViewExWzDetail.Items.Add(new ListViewItem(new string[] { "File Name", wzFile.Header.FileName }));
                 listViewExWzDetail.Items.Add(new ListViewItem(new string[] { "File Size", wzFile.Header.FileSize + " bytes" }));
                 listViewExWzDetail.Items.Add(new ListViewItem(new string[] { "Copyright", wzFile.Header.Copyright }));
-                listViewExWzDetail.Items.Add(new ListViewItem(new string[] { "Version", wzFile.GetMergedVersion().ToString() }));
+                listViewExWzDetail.Items.Add(new ListViewItem(new string[] { "Version", wzFile is UnityLib.Wzjs.Wzjs_File wzjsFile ? wzjsFile.Version : wzFile.GetMergedVersion().ToString() }));
                 listViewExWzDetail.Items.Add(new ListViewItem(new string[] { "Wz Type", wzFile.IsSubDir ? "SubDir" : wzFile.Type.ToString() }));
 
                 foreach (Wz_File subFile in wzFile.MergedWzFiles)
@@ -1886,6 +1934,33 @@ namespace WzComparerR2
             }
         }
 
+        private void PrefabTree_BeforeExpand(object sender, AdvTreeNodeCancelEventArgs e)
+        {
+            if (e.Node.AsWzNode()?.Value is UnityLib.Wzjs.Wzjs_Image prefab && prefab.IsPrefab)
+                e.Cancel = !PopulatePrefabNode(e.Node, prefab, showDetails: sender == advTree3);
+        }
+
+        private bool PopulatePrefabNode(Node node, UnityLib.Wzjs.Wzjs_Image prefab, bool showDetails = false)
+        {
+            if (node.Nodes.Count != 1 || node.Nodes[0].Tag != null)
+                return true;
+
+            if (!prefab.TryExtract(out var error))
+            {
+                labelItemStatus.Text = error?.Message;
+                return false;
+            }
+
+            node.Nodes.Clear();
+            foreach (Wz_Node child in prefab.Node.Nodes)
+            {
+                Node childNode = createNode(child);
+                node.Nodes.Add(showDetails ? createNodeDetail(childNode) : childNode);
+            }
+
+            return true;
+        }
+
         private void advTree2_NodeDoubleClick(object sender, TreeNodeMouseEventArgs e)
         {
             if (e.Node == null || e.Button != MouseButtons.Left)
@@ -1899,9 +1974,13 @@ namespace WzComparerR2
                 advTree3.BeginUpdate();
                 try
                 {
+                    if (selectedNode.Value is UnityLib.Wzjs.Wzjs_Image prefab && prefab.IsPrefab
+                        && !PopulatePrefabNode(e.Node, prefab))
+                        return;
+
                     var node = createNodeDetail(e.Node);
-                    node.ExpandAll();
                     advTree3.Nodes.Add(node);
+                    node.ExpandAll();
                     advTree3.SelectedNode = node;
                 }
                 finally
@@ -1913,6 +1992,9 @@ namespace WzComparerR2
 
         private Node createNodeDetail(Node parentNode)
         {
+            if (parentNode.AsWzNode()?.Value is UnityLib.Wzjs.Wzjs_Image prefab && prefab.IsPrefab)
+                PopulatePrefabNode(parentNode, prefab);
+
             Node newNode = new Node(parentNode.Text);
             newNode.Tag = parentNode.Tag;
             Wz_Node wzNode = newNode.AsWzNode();
@@ -1933,6 +2015,9 @@ namespace WzComparerR2
         {
             switch (value)
             {
+                case UnityLib.Wzjs.UnityCanvas:
+                    return "UnityCanvas PNG";
+
                 case Wz_Png png:
                     return $"PNG {png.Width}*{png.Height} ({(int)png.Format}{(png.Scale > 0 ? $", {png.Scale}" : null)})";
 
@@ -1987,6 +2072,9 @@ namespace WzComparerR2
 
         private void advTree3_AfterNodeSelect(object sender, AdvTreeNodeEventArgs e)
         {
+            this.regionalPreview = null;
+            this.cmbItemPngRegion.Visible = false;
+            this.cmbItemPngRegion.Items.Clear();
             if (e.Node == null)
                 return;
 
@@ -2005,7 +2093,15 @@ namespace WzComparerR2
 
             switch (selectedNode.Value)
             {
+                case UnityLib.Classic.UnityPrefabNodeInfo prefabInfo:
+                    textBoxX1.Text = prefabInfo.GetDetails();
+                    break;
+
                 case Wz_Png png:
+                    var linkedNode = selectedNode.GetLinkedSourceNode(PluginManager.FindWz);
+                    if (TryShowRegionalPreview(linkedNode.GetValueEx<Wz_Png>(null)))
+                        break;
+
                     pictureBoxEx1.PictureName = GetSelectedNodeImageName();
                     pictureBoxEx1.ShowImage(png);
                     this.cmbItemAniNames.Items.Clear();
@@ -2017,10 +2113,12 @@ namespace WzComparerR2
                     {
                         for (int i = 0; i < png.ActualPages; i++)
                             this.cmbItemAniNames.Items.Add(i);
+                        this.cmbItemAniNames.SelectedIndex = 0;
                     }
 
                     advTree3.PathSeparator = ".";
-                    textBoxX1.Text = "dataLength: " + png.DataLength + " bytes\r\n" +
+                    textBoxX1.Text = (png is UnityLib.Wzjs.UnityCanvas emptyCanvas && emptyCanvas.IsEmpty ? "빈 텍스처 (0×0)\r\n" : "") +
+                        "dataLength: " + png.DataLength + " bytes\r\n" +
                         "offset: " + png.Offset + "\r\n" +
                         "size: " + png.Width + "*" + png.Height + "\r\n" +
                         "png format: " + png.Format + "(" + (int)png.Format + ")\r\n" +
@@ -2028,7 +2126,7 @@ namespace WzComparerR2
                         "pages: " + png.Pages + "(" + png.ActualPages + ")\r\n" +
                         "unknown1: " + png.Unknown1;
 
-                    var sourceNode = selectedNode.GetLinkedSourceNode(PluginManager.FindWz);
+                    var sourceNode = linkedNode;
                     if (sourceNode != selectedNode)
                     {
                         png = sourceNode.GetValueEx<Wz_Png>(null);
@@ -2131,6 +2229,9 @@ namespace WzComparerR2
 
                                     if (png != null)
                                     {
+                                        if (TryShowRegionalPreview(png))
+                                            break;
+
                                         pictureBoxEx1.PictureName = GetSelectedNodeImageName();
                                         pictureBoxEx1.ShowImage(png);
                                         this.cmbItemAniNames.Items.Clear();
@@ -2148,6 +2249,57 @@ namespace WzComparerR2
                     }
                     break;
             }
+        }
+
+        private UnityLib.Wzjs.UnityCanvas regionalPreview;
+
+        private bool TryShowRegionalPreview(Wz_Png png)
+        {
+            if (!(png is UnityLib.Wzjs.UnityCanvas canvas) || canvas.DefaultRegion == null
+                || this.pictureBoxEx1.ShowOverlayAni)
+                return false;
+
+            foreach (string region in canvas.Regions)
+                this.cmbItemPngRegion.Items.Add(region);
+            this.cmbItemPngRegion.SelectedIndex = this.cmbItemPngRegion.Items.IndexOf(canvas.DefaultRegion);
+            this.regionalPreview = canvas;
+            this.cmbItemPngRegion.Visible = this.cmbItemPngRegion.Items.Count > 1;
+            ShowRegionalPreview(canvas.DefaultRegion);
+            return true;
+        }
+
+        private void cmbItemPngRegion_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (this.cmbItemPngRegion.SelectedItem is string region && !this.pictureBoxEx1.ShowOverlayAni)
+                ShowRegionalPreview(region);
+        }
+
+        private void ShowRegionalPreview(string region)
+        {
+            if (this.regionalPreview == null || !this.regionalPreview.TryGetVariant(region, out var png))
+                return;
+
+            this.cmbItemAniNames.Items.Clear();
+            this.pictureBoxEx1.PictureName = GetSelectedNodeImageName();
+            this.pictureBoxEx1.ShowImage(png);
+            if (this.pictureBoxEx1.IsPaused)
+                ResumePictureBox();
+            if (png.ActualPages > 1)
+            {
+                for (int page = 0; page < png.ActualPages; page++)
+                    this.cmbItemAniNames.Items.Add(page);
+                this.cmbItemAniNames.SelectedIndex = 0;
+            }
+
+            this.advTree3.PathSeparator = ".";
+            this.textBoxX1.Text = "dataLength: " + png.DataLength + " bytes\r\n" +
+                "offset: " + png.Offset + "\r\n" +
+                "size: " + png.Width + "*" + png.Height + "\r\n" +
+                "png format: " + png.Format + "(" + (int)png.Format + ")\r\n" +
+                "scale: " + png.Scale + "(x" + png.ActualScale + ")\r\n" +
+                "pages: " + png.Pages + "(" + png.ActualPages + ")\r\n" +
+                "unknown1: " + png.Unknown1 + "\r\n" +
+                "region: " + region;
         }
 
         private void pictureBox1_MouseDoubleClick(object sender, MouseEventArgs e)
@@ -2216,6 +2368,16 @@ namespace WzComparerR2
                         if (wzf.Type == wzType && wzf.OwnerWzFile == null)
                         {
                             allWzFile.Add(wzf.Node);
+                        }
+                    }
+                    foreach (var unity in wzs.UnitySources.OfType<UnityLib.Wzjs.Wzjs_Structure>())
+                    {
+                        foreach (var wzf in unity.Files)
+                        {
+                            if (wzf.Type == wzType && wzf.OwnerWzFile == null)
+                            {
+                                allWzFile.Add(wzf.Node);
+                            }
                         }
                     }
                 }
@@ -2629,7 +2791,7 @@ namespace WzComparerR2
                     foreach (Wz_Structure wz in openedWz)
                     {
                         sortWzNode(wz.WzNode);
-                        Node node = createNode(wz.WzNode);
+                        Node node = createNode(wz.WzNode, isArchiveTree: true);
                         node.Expand();
                         advTree1.Nodes.Add(node);
                     }
@@ -3252,6 +3414,16 @@ namespace WzComparerR2
                         return file;
                     }
                 }
+                foreach (var unity in wz.UnitySources.OfType<UnityLib.Wzjs.Wzjs_Structure>())
+                {
+                    foreach (var file in unity.Files)
+                    {
+                        if (file.Type == type && file.Node.Nodes.Count > 0)
+                        {
+                            return file;
+                        }
+                    }
+                }
             }
             return null;
         }
@@ -3368,6 +3540,7 @@ namespace WzComparerR2
             {
                 case Wz_SoundType.Mp3: soundName += ".mp3"; break;
                 case Wz_SoundType.Pcm: soundName += ".wav"; break;
+                case Wz_SoundType.Ogg: soundName += ".ogg"; break;
             }
             soundPlayer.PlayingSoundName = soundName;
             labelItemSoundTitle.Tooltip = soundName;
@@ -3564,6 +3737,7 @@ namespace WzComparerR2
                     {
                         case Wz_SoundType.Mp3: dlg.FileName += ".mp3"; break;
                         case Wz_SoundType.Pcm: dlg.FileName += ".pcm"; break;
+                        case Wz_SoundType.Ogg: dlg.FileName += ".ogg"; break;
                     }
                 }
                 dlg.Filter = "모든 파일 (*.*)|*.*";
@@ -4660,6 +4834,15 @@ namespace WzComparerR2
                 return;
             }
 
+            var unityNew = openedWz[0].UnitySources.OfType<UnityLib.Wzjs.Wzjs_Structure>().FirstOrDefault();
+            var unityOld = openedWz[1].UnitySources.OfType<UnityLib.Wzjs.Wzjs_Structure>().FirstOrDefault();
+
+            if ((unityNew == null) != (unityOld == null))
+            {
+                MessageBoxEx.Show("WZ와 Unity 간 비교는 지원하지 않습니다.", "오류");
+                return;
+            }
+
             FolderBrowserDialog dlg = new FolderBrowserDialog();
             dlg.Description = "저장할 폴더를 선택하세요.";
 
@@ -4672,14 +4855,16 @@ namespace WzComparerR2
                     bool isChecked = clbRootNode.GetItemChecked(i);
                     selectedNodes[item] = isChecked;
                 }
+                string preferredLanguage = (this.comboBoxItemPrefLan.SelectedItem as DevComponents.Editors.ComboItem)?.Text;
                 clbRootNode.Visible = false;
                 compareThread = new Thread(() =>
                 {
                     System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
                     EasyComparer comparer = new EasyComparer();
                     comparer.SelectedNodes = selectedNodes;
-                    comparer.Comparer.PngComparison = (WzPngComparison)cmbComparePng.SelectedItem;
-                    comparer.Comparer.ResolvePngLink = chkResolvePngLink.Checked;
+                    comparer.UnityTooltipLanguage = preferredLanguage;
+                    comparer.PngComparison = (WzPngComparison)cmbComparePng.SelectedItem;
+                    comparer.ResolvePngLink = chkResolvePngLink.Checked;
                     comparer.OutputPng = chkOutputPng.Checked;
                     comparer.OutputAddedImg = chkOutputAddedImg.Checked;
                     comparer.OutputRemovedImg = chkOutputRemovedImg.Checked;
@@ -4722,6 +4907,34 @@ namespace WzComparerR2
                     };
                     try
                     {
+                        if (unityNew != null)
+                        {
+                            while (true)
+                            {
+                                string txt = string.Format("Unity 파일 :\r\n\r\n  신버전: {0} (V{1})\r\n  구버전: {2} (V{3})\r\n\r\nYes를 누르시면 비교가 시작되고, No를 누르시면 신버전과 구버전을 뒤집을 수 있습니다.",
+                                    unityNew.BundleDirectory,
+                                    unityNew.ClientVersion,
+                                    unityOld.BundleDirectory,
+                                    unityOld.ClientVersion);
+                                switch (MessageBoxEx.Show(txt, "Unity 비교", MessageBoxButtons.YesNoCancel))
+                                {
+                                    case DialogResult.Yes:
+                                        comparer.EasyCompareWzFiles((Wz_File)unityNew.Node.Value, (Wz_File)unityOld.Node.Value, dlg.SelectedPath);
+                                        return;
+
+                                    case DialogResult.No:
+                                        Wzjs_Structure tmp = unityNew;
+                                        unityNew = unityOld;
+                                        unityOld = tmp;
+                                        break;
+
+                                    case DialogResult.Cancel:
+                                    default:
+                                        return;
+                                }
+                            }
+                        }
+
                         Wz_File fileNew = openedWz[0].wz_files[0];
                         Wz_File fileOld = openedWz[1].wz_files[0];
 
@@ -4764,7 +4977,7 @@ namespace WzComparerR2
                     {
                         sw.Stop();
                         compareThread = null;
-                        labelXComp1.Text = "Wz 비교 완료: 소요 시간 " + sw.Elapsed.ToString();
+                        labelXComp1.Text = (unityNew == null ? "Wz" : "Unity") + " 비교 완료: 소요 시간 " + sw.Elapsed.ToString();
                         labelXComp2.Text = "";
                     }
                 });
@@ -4791,7 +5004,7 @@ namespace WzComparerR2
             EasyComparer comp = sender as EasyComparer;
             if (comp != null)
             {
-                labelXComp1.Text = comp.StateInfo;
+                labelXComp2.Text = comp.StateDetail;
             }
         }
 
@@ -4800,7 +5013,7 @@ namespace WzComparerR2
             EasyComparer comp = sender as EasyComparer;
             if (comp != null)
             {
-                labelXComp2.Text = comp.StateDetail;
+                labelXComp1.Text = comp.StateInfo;
             }
         }
 

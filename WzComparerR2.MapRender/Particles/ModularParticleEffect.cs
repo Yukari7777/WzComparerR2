@@ -11,14 +11,37 @@ namespace WzComparerR2.MapRender.Particles
         internal readonly List<ParticleComputeEmitter> Emitters = new List<ParticleComputeEmitter>();
         internal readonly Dictionary<ParticleComputeEmitter, ParticleTrailHistory> Trails = new Dictionary<ParticleComputeEmitter, ParticleTrailHistory>();
         private readonly Node root;
+        private readonly Func<ParticleDesc1, ParticleComputeEmitter> createEmitter;
+        private readonly List<ParticleComputeEmitter> ordered = new List<ParticleComputeEmitter>();
+        private readonly HashSet<ParticleComputeEmitter> warmed = new HashSet<ParticleComputeEmitter>();
+        internal ParticleInputs Inputs { get; }
         private double remaining;
 
-        internal ModularParticleEffect(object description, GraphicsDevice graphics, IRandom random)
+        internal ModularParticleEffect(object description, GraphicsDevice graphics, IRandom random, ParticleInputs inputs)
+            : this(description, random, inputs, (desc, count) => new ParticleComputeEmitter(desc, graphics, random, inputs, count))
         {
+        }
+
+        internal ModularParticleEffect(object description, SharpDX.Direct3D11.Device device, SharpDX.Direct3D11.DeviceContext context, IRandom random, ParticleInputs inputs)
+            : this(description, random, inputs, (desc, count) => new ParticleComputeEmitter(desc, device, context, random, inputs, count))
+        {
+        }
+
+        private ModularParticleEffect(object description, IRandom random, ParticleInputs inputs, Func<ParticleDesc1, int, ParticleComputeEmitter> createEmitter)
+        {
+            this.Inputs = inputs;
+            var capacities = ParticleCapacities.Build(description, inputs);
+            this.createEmitter = desc => createEmitter(desc, capacities[desc]);
             try
             {
-                this.root = new Node(description, graphics, random, this);
+                this.root = new Node(description, random, this);
                 this.root.ResolveLeaders(this);
+                var visiting = new HashSet<ParticleComputeEmitter>();
+                foreach (var emitter in this.Emitters)
+                {
+                    emitter.ConfigureSource(emitter.Source);
+                    this.Order(emitter, visiting);
+                }
                 foreach (var trail in this.Trails)
                 {
                     if (trail.Value.Source == null)
@@ -36,16 +59,93 @@ namespace WzComparerR2.MapRender.Particles
 
         internal void Update(TimeSpan elapsed)
         {
-            const float step = 1f / 60;
-            this.remaining += Math.Max(0, elapsed.TotalSeconds);
-            for (int i = 0; this.remaining >= step && i < 600; i++)
+            if (this.Emitters.Count == 0)
             {
-                this.root.Step(step, true, Matrix.Identity, false);
-                foreach (var trail in this.Trails.Values)
+                return;
+            }
+            using (new ParticleComputeEmitter.ComputeScope(this.Emitters[0].Context))
+            {
+                const float step = 1f / 60;
+                this.remaining += Math.Max(0, elapsed.TotalSeconds);
+                for (int i = 0; this.remaining >= step && i < 600; i++)
                 {
-                    trail.Step(step);
+                    this.root.Step(step, true, Matrix.Identity, false);
+                    this.Warm();
+                    foreach (var emitter in this.ordered)
+                    {
+                        this.StepEmitter(emitter, step);
+                    }
+                    this.remaining -= step;
                 }
-                this.remaining -= step;
+            }
+        }
+
+        private void Order(ParticleComputeEmitter emitter, HashSet<ParticleComputeEmitter> visiting)
+        {
+            if (this.ordered.Contains(emitter))
+            {
+                return;
+            }
+            if (!visiting.Add(emitter))
+            {
+                throw new NotSupportedException("Cyclic particle leader dependency: " + emitter.Description.Name);
+            }
+            if (emitter.Source != null)
+            {
+                this.Order(emitter.Source, visiting);
+            }
+            visiting.Remove(emitter);
+            this.ordered.Add(emitter);
+        }
+
+        private void StepEmitter(ParticleComputeEmitter emitter, float dt, bool prewarm = false)
+        {
+            if (this.Trails.TryGetValue(emitter, out var trail))
+            {
+                trail.Step(dt, prewarm);
+            }
+            else
+            {
+                emitter.Step(dt, emitter.Active, prewarm);
+            }
+        }
+
+        private static ParticleComputeEmitter Leader(ParticleComputeEmitter emitter)
+        {
+            while (emitter.Source != null)
+            {
+                emitter = emitter.Source;
+            }
+            return emitter;
+        }
+
+        private void Warm()
+        {
+            foreach (var emitter in this.ordered)
+            {
+                if (emitter.Source != null || emitter.IsTrail || !emitter.Active || !this.warmed.Add(emitter))
+                {
+                    continue;
+                }
+                var desc = emitter.Description;
+                if (!desc.Prewarm)
+                {
+                    continue;
+                }
+                float duration = desc.PrewarmTime > 0 ? desc.PrewarmTime : desc.LongestLifeTime;
+                float fps = MathHelper.Clamp(desc.PrewarmFps > 0 ? desc.PrewarmFps : desc.DesignedFps, 1, 240);
+                for (float left = Math.Min(Math.Max(0, duration), 120); left > 0;)
+                {
+                    float dt = Math.Min(left, 1 / fps);
+                    foreach (var member in this.ordered)
+                    {
+                        if (Leader(member) == emitter)
+                        {
+                            this.StepEmitter(member, dt, true);
+                        }
+                    }
+                    left -= dt;
+                }
             }
         }
 
@@ -67,14 +167,15 @@ namespace WzComparerR2.MapRender.Particles
             private readonly float seed;
             private double time;
             private long cycle;
-            private bool warmed;
+            private readonly ModularParticleEffect owner;
 
-            internal Node(object description, GraphicsDevice graphics, IRandom random, ModularParticleEffect owner)
+            internal Node(object description, IRandom random, ModularParticleEffect owner)
             {
+                this.owner = owner;
                 this.seed = random.NextVar(0.5f, 0.5f);
                 if (description is ParticleDesc1 desc)
                 {
-                    this.emitter = new ParticleComputeEmitter(desc, graphics, random);
+                    this.emitter = owner.createEmitter(desc);
                     owner.Emitters.Add(this.emitter);
                     if (desc is ParticleDesc2 trail)
                     {
@@ -86,13 +187,13 @@ namespace WzComparerR2.MapRender.Particles
                     this.track = group.Transform;
                     foreach (var child in group.Tracks)
                     {
-                        this.children.Add(new Node(child, graphics, random, owner));
+                        this.children.Add(new Node(child, random, owner));
                     }
                 }
                 else if (description is ParticleTrack item)
                 {
                     this.track = item;
-                    this.children.Add(new Node(item.Item, graphics, random, owner));
+                    this.children.Add(new Node(item.Item, random, owner));
                 }
                 else if (description != null)
                 {
@@ -126,15 +227,16 @@ namespace WzComparerR2.MapRender.Particles
                         var target = child.FirstEmitter();
                         var sibling = this.children.Find(item => item.track?.Index == child.track.LeaderIndex);
                         var source = sibling?.FirstEmitter();
-                        if (target != null && owner.Trails.TryGetValue(target, out var trail))
+                        if (target != null)
                         {
-                            if (source != null && !source.IsTrail)
+                            if (source == null || source == target || source.IsTrail)
+                            {
+                                throw new NotSupportedException("Unresolved particle leader: " + target.Description.Name);
+                            }
+                            target.Source = source;
+                            if (owner.Trails.TryGetValue(target, out var trail))
                             {
                                 trail.Source = source;
-                            }
-                            else
-                            {
-                                Trace.TraceWarning("Unresolved type-2 trail leader: {0}, index {1}", target.Description.Name, child.track.LeaderIndex);
                             }
                         }
                     }
@@ -172,29 +274,16 @@ namespace WzComparerR2.MapRender.Particles
                     var scale = this.track.Scale?.Sample(t, this.seed) ?? Vector4.One;
                     float rotation = this.track.Rotation?.Sample(t, this.seed).X ?? 0;
                     transform = Matrix.CreateScale(scale.X, scale.Y, 1) * Matrix.CreateRotationZ(rotation) * Matrix.CreateTranslation(position.X, position.Y, 0) * transform;
-                    local |= this.track.LocalSpace;
+                    if (this.track.LocalSpaceMode >= 0)
+                    {
+                        local = this.track.LocalSpaceMode != 0;
+                    }
                 }
                 if (this.emitter != null)
                 {
                     this.emitter.Transform = transform;
                     this.emitter.LocalSpace = local;
-                    if (active && !this.warmed)
-                    {
-                        this.warmed = true;
-                        var desc = this.emitter.Description;
-                        if (desc.Prewarm && !this.emitter.IsTrail)
-                        {
-                            float duration = desc.PrewarmTime > 0 ? desc.PrewarmTime : desc.LongestLifeTime;
-                            float fps = MathHelper.Clamp(desc.PrewarmFps > 0 ? desc.PrewarmFps : desc.DesignedFps, 1, 240);
-                            for (float left = Math.Min(Math.Max(0, duration), 120); left > 0;)
-                            {
-                                float warmStep = Math.Min(left, 1 / fps);
-                                this.emitter.Step(warmStep, true);
-                                left -= warmStep;
-                            }
-                        }
-                    }
-                    this.emitter.Step(dt, active);
+                    this.emitter.Active = active;
                 }
                 foreach (var child in this.children)
                 {
@@ -206,7 +295,10 @@ namespace WzComparerR2.MapRender.Particles
             {
                 this.time = 0;
                 this.cycle = 0;
-                this.warmed = false;
+                if (this.emitter != null)
+                {
+                    this.owner.warmed.Remove(this.emitter);
+                }
                 this.emitter?.Reset();
                 foreach (var child in this.children)
                 {

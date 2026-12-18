@@ -41,7 +41,7 @@ namespace WzComparerR2.WzLib
         public uint HashedOffsetPosition { get; set; }
         public long Offset { get; set; }
         public bool IgnoreChecksum { get; set; }
-        public bool IsExtracted { get { return this.extr; } }
+        public virtual bool IsExtracted { get { return this.extr; } }
 
         public bool Extracted => this.extr;
 
@@ -79,7 +79,7 @@ namespace WzComparerR2.WzLib
             return TryExtract(out ex);
         }
 
-        public bool TryExtract(out Exception e)
+        public virtual bool TryExtract(out Exception e)
         {
             if (!this.extr)
             {
@@ -210,7 +210,7 @@ namespace WzComparerR2.WzLib
             return true;
         }
 
-        public void Unextract()
+        public virtual void Unextract()
         {
             this.extr = false;
             if (this.stream != null)

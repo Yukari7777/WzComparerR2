@@ -73,6 +73,7 @@ namespace WzComparerR2.CharaSimControl
         private Wz_Node ChatBalloonResNode { get; set; }
         private Wz_Node NameTagResNode { get; set; }
         private bool SpecialNameTag { get; set; }
+        private bool SpecialChatBalloon { get; set; }
         private Bitmap AvatarSample { get; set; }
         public Wz_File sourceWzFile { get; set; }
 
@@ -552,6 +553,18 @@ namespace WzComparerR2.CharaSimControl
                 moveX = true;
             }
 
+            // 반지 종류
+            bool isActiveSkillRing = this.Gear.Props.TryGetValue(GearPropType.activeSkillRing, out value) && value > 0;
+            bool isPassiveSkillRing = this.Gear.Props.TryGetValue(GearPropType.passiveSkillRing, out value) && value > 0;
+            if (isActiveSkillRing || isPassiveSkillRing)
+            {
+                TextRenderer.DrawText(g, "반지 종류", GearGraphics.EquipMDMoris9Font, new Point(15, picH), ((SolidBrush)GearGraphics.Equip22BrushGray).Color, TextFormatFlags.NoPadding);
+                var ringType = isActiveSkillRing ? "액티브" : "패시브";
+                TextRenderer.DrawText(g, $"{ringType} 특수 스킬 반지", GearGraphics.EquipMDMoris9Font, new Point(100, picH), Color.White, TextFormatFlags.NoPadding);
+                picH += 16;
+                moveX = true;
+            }
+
             // 착용 성별
             if (gender < 2)
             {
@@ -772,7 +785,7 @@ namespace WzComparerR2.CharaSimControl
                 {
                     textList.Add($"#$gLv : 1  EXP : 1 / 12 ( 8% )#");
                 }
-                else if ((GearType)Gear.type == GearType.authenticSymbol || (GearType)Gear.type == GearType.grandAuthenticSymbol)
+                else if ((GearType)Gear.type == GearType.authenticSymbol || (GearType)Gear.type == GearType.grandAuthenticSymbol || (GearType)Gear.type == GearType.primeAuthenticSymbol)
                 {
                     textList.Add($"#$gLv : 1  EXP : 1 / 29 ( 3% )#");
                 }
@@ -1181,7 +1194,7 @@ namespace WzComparerR2.CharaSimControl
                 GearGraphics.DrawString(g, "#c일부 상황에서는 보이지 않는 아이템입니다.#", GearGraphics.EquipMDMoris9Font, equip22ColorTable, 15, 305, ref picH, 16, strictlyAlignLeft: 1);
             }
             // 안드로이드 장착 불가 설명
-            if (this.SpecialNameTag)
+            if (this.SpecialNameTag || this.SpecialChatBalloon)
             {
                 AddLines(0, 7, ref picH, condition: secondLineNeeded);
                 secondLineNeeded = false;
@@ -1975,10 +1988,13 @@ namespace WzComparerR2.CharaSimControl
             }
             tempTags.Clear();
             // 특수 스킬 반지
-            if (Gear.Props.TryGetValue(GearPropType.activeSkillRing, out value) && value != 0)
+            bool isActiveSkillRing = this.Gear.Props.TryGetValue(GearPropType.activeSkillRing, out value) && value > 0;
+            bool isPassiveSkillRing = this.Gear.Props.TryGetValue(GearPropType.passiveSkillRing, out value) && value > 0;
+            if (isActiveSkillRing || isPassiveSkillRing)
             {
+                var ringType = isActiveSkillRing ? "액티브" : "패시브";
                 tags.Add($"#$r아이템 그룹 내 중복 장착 불가# (특수 스킬 반지)\n" + 
-                    $"#$r액티브 특수 스킬 반지 중복 장착 불가#");
+                    $"#$r{ringType} 특수 스킬 반지 중복 장착 불가#");
             }
 
             // 프리즘 불가
@@ -2328,6 +2344,7 @@ namespace WzComparerR2.CharaSimControl
             this.ChatBalloonResNode = _chatBalloonResNode;
             this.NameTagResNode = _nameTagResNode;
             this.SpecialNameTag = (this.NameTagResNode?.FindNodeByPath("SpecialNameTag").GetValueEx(0) ?? 0) == 1;
+            this.SpecialChatBalloon = (this.ChatBalloonResNode?.FindNodeByPath("SpecialChatBalloon").GetValueEx(0) ?? 0) == 1;
         }
 
         public bool HasSamples()

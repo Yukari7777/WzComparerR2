@@ -148,6 +148,7 @@
             this.itemContainer2 = new DevComponents.DotNetBar.ItemContainer();
             this.itemContainer3 = new DevComponents.DotNetBar.ItemContainer();
             this.btnItemOpenWz = new DevComponents.DotNetBar.ButtonItem();
+            this.btnItemOpenUnityFolder = new DevComponents.DotNetBar.ButtonItem();
             this.buttonItemClose = new DevComponents.DotNetBar.ButtonItem();
             this.buttonItemCloseAll = new DevComponents.DotNetBar.ButtonItem();
             this.galleryContainerRecent = new DevComponents.DotNetBar.GalleryContainer();
@@ -168,6 +169,7 @@
             this.pictureBoxEx1 = new WzComparerR2.PictureBoxEx();
             this.ribbonBar5 = new DevComponents.DotNetBar.RibbonBar();
             this.cmbItemAniNames = new DevComponents.DotNetBar.ComboBoxItem();
+            this.cmbItemPngRegion = new DevComponents.DotNetBar.ComboBoxItem();
             this.cmbItemSkins = new DevComponents.DotNetBar.ComboBoxItem();
             this.buttonItemSaveImage = new DevComponents.DotNetBar.ButtonItem();
             this.itemContainer27 = new DevComponents.DotNetBar.ItemContainer();
@@ -183,7 +185,6 @@
             this.colorPickerPicBoxBgColor = new DevComponents.DotNetBar.ColorPickerDropDown();
             this.buttonDisableOverlayAni = new DevComponents.DotNetBar.ButtonItem();
             this.buttonHitboxOverlay = new DevComponents.DotNetBar.ButtonItem();
-            this.buttonLoadMultiFrameAniList = new DevComponents.DotNetBar.ButtonItem();
             this.buttonMergeChatBalloonRing = new DevComponents.DotNetBar.ButtonItem();
             this.buttonOverlayExtractGifEx = new DevComponents.DotNetBar.ButtonItem();
             this.textBoxX1 = new DevComponents.DotNetBar.Controls.TextBoxX();
@@ -1773,6 +1774,7 @@
             this.itemContainer3.Name = "itemContainer3";
             this.itemContainer3.SubItems.AddRange(new DevComponents.DotNetBar.BaseItem[] {
             this.btnItemOpenWz,
+            this.btnItemOpenUnityFolder,
             this.btnItemOpenImg,
             this.buttonItemClose,
             this.buttonItemCloseAll});
@@ -1788,6 +1790,9 @@
             this.btnItemOpenWz.SubItemsExpandWidth = 24;
             this.btnItemOpenWz.Text = "Wz 열기(&O)...";
             this.btnItemOpenWz.Click += new System.EventHandler(this.btnItemOpenWz_Click);
+            this.btnItemOpenUnityFolder.Name = "btnItemOpenUnityFolder";
+            this.btnItemOpenUnityFolder.Text = "Unity 폴더 열기(&U)...";
+            this.btnItemOpenUnityFolder.Click += new System.EventHandler(this.btnItemOpenUnityFolder_Click);
             // 
             // btnItemOpenImg
             // 
@@ -2152,6 +2157,7 @@
             this.itemContainerPB2.Name = "itemContainerPB2";
             this.itemContainerPB2.SubItems.AddRange(new DevComponents.DotNetBar.BaseItem[] {
             this.cmbItemAniNames,
+            this.cmbItemPngRegion,
             this.cmbItemSkins,
             this.buttonItemSaveImage,
             this.buttonItemGif,
@@ -2214,6 +2220,12 @@
             this.cmbItemAniNames.ItemHeight = 14;
             this.cmbItemAniNames.Name = "cmbItemAniNames";
             this.cmbItemAniNames.SelectedIndexChanged += new System.EventHandler(this.cmbItemAniNames_SelectedIndexChanged);
+            this.cmbItemPngRegion.ComboWidth = 72;
+            this.cmbItemPngRegion.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList;
+            this.cmbItemPngRegion.Name = "cmbItemPngRegion";
+            this.cmbItemPngRegion.Tooltip = "PNG region";
+            this.cmbItemPngRegion.Visible = false;
+            this.cmbItemPngRegion.SelectedIndexChanged += new System.EventHandler(this.cmbItemPngRegion_SelectedIndexChanged);
             // 
             // cmbItemSkins
             // 
@@ -2308,7 +2320,7 @@
             this.buttonItemGif2.SubItems.AddRange(new DevComponents.DotNetBar.BaseItem[] {
             this.itemContainer44});
             this.buttonItemGif2.SubItemsExpandWidth = 14;
-            this.buttonItemGif2.Text = "애니메이션 중첩";
+            this.buttonItemGif2.Text = "중첩";
             this.buttonItemGif2.Click += new System.EventHandler(this.buttonItemGif2_Click);
             // 
             // itemContainer36
@@ -2384,13 +2396,6 @@
             this.buttonMergeChatBalloonRing.Text = "말풍선 반지 합치기";
             this.buttonMergeChatBalloonRing.Click += new System.EventHandler(this.buttonMergeChatBalloonRing_Click);
             //
-            // buttonLoadMultiFrameAniList
-            // 
-            this.buttonLoadMultiFrameAniList.Name = "buttonLoadMultiFrameAniList";
-            this.buttonLoadMultiFrameAniList.Text = "멀티프레임 로드";
-            this.buttonLoadMultiFrameAniList.Tooltip = "찾아지는 프레임들의 목록을 불러옵니다. 불러온 목록 중 하나를 선택하여 중첩시킬 수 있습니다.";
-            this.buttonLoadMultiFrameAniList.Click += new System.EventHandler(this.buttonLoadMultiFrameAniList_Click);
-            // 
             // colorPickerPicBoxBgColor
             // 
             this.colorPickerPicBoxBgColor.AutoExpandOnClick = true;
@@ -3625,6 +3630,7 @@
         private DevComponents.DotNetBar.ItemContainer itemContainer2;
         private DevComponents.DotNetBar.ItemContainer itemContainer3;
         private DevComponents.DotNetBar.ButtonItem btnItemOpenWz;
+        private DevComponents.DotNetBar.ButtonItem btnItemOpenUnityFolder;
         private DevComponents.DotNetBar.ButtonItem buttonItemClose;
         private DevComponents.DotNetBar.GalleryContainer galleryContainerRecent;
         private DevComponents.DotNetBar.LabelItem labelItem8;
@@ -3767,7 +3773,6 @@
         private DevComponents.DotNetBar.ButtonItem buttonItemGifSetting;
         private DevComponents.DotNetBar.ButtonItem buttonDisableOverlayAni;
         private DevComponents.DotNetBar.ButtonItem buttonHitboxOverlay; 
-        private DevComponents.DotNetBar.ButtonItem buttonLoadMultiFrameAniList;
         private DevComponents.DotNetBar.ButtonItem buttonMergeChatBalloonRing;
         private DevComponents.DotNetBar.ButtonItem buttonOverlayExtractGifEx;
         private System.Windows.Forms.ContextMenuStrip contextMenuStrip2;
@@ -3842,6 +3847,7 @@
         private System.Windows.Forms.ToolStripMenuItem tsmi2HandleUol;
         private PictureBoxEx pictureBoxEx1;
         private DevComponents.DotNetBar.ComboBoxItem cmbItemAniNames;
+        private DevComponents.DotNetBar.ComboBoxItem cmbItemPngRegion;
         private DevComponents.DotNetBar.ButtonItem buttonItemUpdate;
         private System.Windows.Forms.ToolStripMenuItem tsmi1DumpAsXml;
         private System.Windows.Forms.ToolStripMenuItem tsmi1DumpAsJson;

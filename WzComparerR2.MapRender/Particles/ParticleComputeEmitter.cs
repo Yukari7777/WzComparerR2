@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
@@ -11,6 +12,7 @@ using Device = SharpDX.Direct3D11.Device;
 using Matrix = Microsoft.Xna.Framework.Matrix;
 using Sampler = SharpDX.Direct3D11.SamplerState;
 using NativeTexture = SharpDX.Direct3D11.Texture2D;
+using Texture2D = Microsoft.Xna.Framework.Graphics.Texture2D;
 
 namespace WzComparerR2.MapRender.Particles
 {
@@ -22,13 +24,14 @@ namespace WzComparerR2.MapRender.Particles
     }
 
     // Original CS5 instructions execute on the shared D3D11 device. Readback only bridges to SpriteBatch.
-    internal sealed class ParticleComputeEmitter : IDisposable
+    internal sealed partial class ParticleComputeEmitter : IDisposable
     {
         internal readonly ParticleDesc1 Description;
         internal Matrix Transform = Matrix.Identity;
         internal bool LocalSpace;
         internal bool IsTrail => this.Description is ParticleDesc2;
         internal bool Active;
+        internal int ParticleCount { get; }
         internal double Time { get; private set; }
         private readonly Device device;
         private readonly DeviceContext context;
@@ -39,25 +42,43 @@ namespace WzComparerR2.MapRender.Particles
         private readonly ShaderResourceView lifeSrv, simSrv, curves, externalTexture;
         private readonly Sampler sampler;
         private readonly ComputeShader update;
+        private readonly ComputeShader spawn;
+        private readonly ComputeShader planSpawn;
+        private readonly Buffer spawnSettings;
+        private readonly Buffer planningSettings;
+        private readonly float[] worldData = new float[16], settingsData = new float[32];
+        private readonly byte[] worldBytes = new byte[64], settingsBytes = new byte[128];
+        private readonly Buffer[] constantBuffers;
+        private readonly ShaderResourceView[] outputInputs;
+        private readonly UnorderedAccessView[] updateOutputs;
         private readonly int lifeStride, simStride;
-        private readonly bool modern;
         private readonly float seed;
         private readonly int capacity;
         private Buffer lifeReadback;
         private byte[] lifeReadbackBytes;
         private float[] sourceEndTimes;
-        private double pendingBirths, nextBurstTime;
-        private uint nextId;
+        private double pendingBirths;
+        private double stepAccumulator;
         private bool disposed, started;
         private long revision;
+        private long sourceTimesRevision = -1;
+        internal long Revision => this.revision;
+        internal DeviceContext Context => this.context;
 
-        internal ParticleComputeEmitter(ParticleDesc1 description, GraphicsDevice graphics, IRandom random)
+        internal ParticleComputeEmitter(ParticleDesc1 description, GraphicsDevice graphics, IRandom random, ParticleInputs inputs = null, int? particleCount = null)
+            : this(description, graphics._d3dDevice(), graphics._d3dContext(), random, inputs, particleCount)
+        {
+        }
+
+        internal ParticleComputeEmitter(ParticleDesc1 description, Device device, DeviceContext context, IRandom random, ParticleInputs inputs = null, int? particleCount = null)
         {
             this.Description = description;
-            this.device = graphics._d3dDevice();
-            this.context = graphics._d3dContext();
+            this.inputs = inputs ?? new ParticleInputs();
+            this.device = device;
+            this.context = context;
             this.seed = random.NextVar(10000f, 10000f);
-            this.capacity = checked(description.MaxParticleCount + 1);
+            this.ParticleCount = particleCount ?? description.MaxParticleCount;
+            this.capacity = checked(this.ParticleCount + 1);
             if ((int)this.device.FeatureLevel < 0xb000)
             {
                 throw new NotSupportedException("Particle CS5 needs Direct3D feature level 11.0.");
@@ -69,32 +90,67 @@ namespace WzComparerR2.MapRender.Particles
                     var program = description.Materials[0].OutputProgram ?? throw new NotSupportedException("Missing trail output_cs5_bin: " + description.Name);
                     this.lifeStride = Stride(program, "t0");
                     this.simStride = 4;
-                    this.modern = this.lifeStride == 44;
                 }
                 else
                 {
                     var program = description.UpdateProgram ?? throw new NotSupportedException("Missing update_cs5_bin: " + description.Name);
                     this.lifeStride = Stride(program, "u0");
                     this.simStride = Stride(program, "u1");
-                    this.modern = this.lifeStride == 44;
                     this.update = this.Own(new ComputeShader(this.device, program.Bytecode));
                 }
-                if (this.lifeStride != 8 && this.lifeStride != 32 && this.lifeStride != 44)
+                int expectedLifeStride = this.Description.ShaderStructVersion == 2 ? 44 : this.IsTrail ? 32 : 8;
+                if (this.lifeStride != expectedLifeStride)
                 {
-                    throw new NotSupportedException("Unknown particle life/input layout: " + description.Name);
+                    throw new NotSupportedException("Particle shader_struct_version " + description.ShaderStructVersion
+                        + " expects input stride " + expectedLifeStride + ", got " + this.lifeStride + ": " + description.Name);
                 }
-                var packed = new ParticleComputeParameters(description);
+                var packed = new ParticleComputeParameters(description, this.inputs);
+                int textureSlots = description.TextureSlotCount ?? 0;
+                foreach (var parameter in packed.Textures)
+                {
+                    if (parameter.TextureSlot < 0 || (description.TextureSlotCount.HasValue && parameter.TextureSlot >= textureSlots))
+                    {
+                        throw new NotSupportedException("Particle texture_slot exceeds texture_slot_count: " + description.Name);
+                    }
+                    textureSlots = Math.Max(textureSlots, checked(parameter.TextureSlot + 1));
+                    this.samplingParameters.Add(parameter);
+                }
+                if (textureSlots < 0 || textureSlots > 5)
+                {
+                    throw new NotSupportedException("Particle texture slots overlap event resources: " + description.Name);
+                }
+                this.samplingViews = new ShaderResourceView[textureSlots];
+                this.samplingTextures = new Texture2D[textureSlots];
                 this.world = this.MakeBuffer(new byte[64], BindFlags.ConstantBuffer);
                 this.settings = this.MakeBuffer(new byte[128], BindFlags.ConstantBuffer);
                 this.parameters = this.MakeBuffer(Encode(packed.Constants.ToArray()), BindFlags.ConstantBuffer);
                 this.life = this.MakeBuffer(this.InitialLife(), BindFlags.ShaderResource | BindFlags.UnorderedAccess, this.lifeStride);
                 this.simulation = this.MakeBuffer(new byte[checked(this.capacity * this.simStride)], BindFlags.ShaderResource | BindFlags.UnorderedAccess, this.simStride);
-                this.state = this.MakeBuffer(new byte[8], BindFlags.UnorderedAccess, 8);
+                this.hasEventCounter = description.UpdateProgram != null && description.UpdateProgram.StructuredBuffers.TryGetValue("u2", out int counterStride) && counterStride == 4;
+                this.state = this.MakeBuffer(new byte[this.hasEventCounter ? 20 : 8], BindFlags.UnorderedAccess | BindFlags.ShaderResource, this.hasEventCounter ? 4 : 8);
                 this.lifeUav = this.Own(new UnorderedAccessView(this.device, this.life));
                 this.simUav = this.Own(new UnorderedAccessView(this.device, this.simulation));
                 this.stateUav = this.Own(new UnorderedAccessView(this.device, this.state));
                 this.lifeSrv = this.Own(new ShaderResourceView(this.device, this.life));
                 this.simSrv = this.Own(new ShaderResourceView(this.device, this.simulation));
+                this.constantBuffers = new[] { this.world, this.settings, this.parameters };
+                this.outputInputs = new[] { this.lifeSrv, this.simSrv };
+                this.updateOutputs = new[] { this.lifeUav, this.simUav, this.stateUav };
+                if (this.Description.ShaderStructVersion == 2 && !this.IsTrail)
+                {
+                    using (var stream = typeof(ParticleComputeEmitter).Assembly.GetManifestResourceStream("WzComparerR2.MapRender.Effects.Resources.Native.ParticleSpawn.cso"))
+                    using (var reader = new BinaryReader(stream ?? throw new InvalidOperationException("Missing ParticleSpawn.cso.")))
+                    {
+                        this.spawn = this.Own(new ComputeShader(this.device, reader.ReadBytes((int)stream.Length)));
+                    }
+                    using (var stream = typeof(ParticleComputeEmitter).Assembly.GetManifestResourceStream("WzComparerR2.MapRender.Effects.Resources.Native.ParticleSpawnPlan.cso"))
+                    using (var reader = new BinaryReader(stream ?? throw new InvalidOperationException("Missing ParticleSpawnPlan.cso.")))
+                    {
+                        this.planSpawn = this.Own(new ComputeShader(this.device, reader.ReadBytes((int)stream.Length)));
+                    }
+                    this.spawnSettings = this.MakeBuffer(new byte[16], BindFlags.ConstantBuffer);
+                    this.planningSettings = this.MakeBuffer(new byte[32], BindFlags.ConstantBuffer);
+                }
                 var curveValues = new Vector4[ParticleComputeParameters.Resolution * packed.CurveRows];
                 for (int i = 0; i < packed.Curves.Count; i++)
                 {
@@ -116,7 +172,6 @@ namespace WzComparerR2.MapRender.Particles
                 {
                     handle.Free();
                 }
-                // Actor-provided blackboard textures are absent from map WZ dumps. Use a declared fallback.
                 var whiteBytes = new byte[] { 255, 255, 255, 255 };
                 var whiteHandle = GCHandle.Alloc(whiteBytes, GCHandleType.Pinned);
                 try
@@ -132,7 +187,7 @@ namespace WzComparerR2.MapRender.Particles
                 {
                     whiteHandle.Free();
                 }
-                if (description.UpdateProgram?.Assembly.Contains(" t5") == true)
+                if (description.UpdateProgram?.Assembly.Contains(" t5") == true && description.Initializers.Count == 0)
                 {
                     System.Diagnostics.Trace.TraceWarning("Particle '{0}': actor sampling texture is unavailable; t5 uses opaque white.", description.Name);
                 }
@@ -142,16 +197,19 @@ namespace WzComparerR2.MapRender.Particles
                     AddressV = SharpDX.Direct3D11.TextureAddressMode.Clamp, AddressW = SharpDX.Direct3D11.TextureAddressMode.Clamp,
                     MaximumLod = float.MaxValue, MaximumAnisotropy = 1, ComparisonFunction = Comparison.Never
                 }));
+                this.InitializeEvents();
                 foreach (var material in description.Materials)
                 {
                     var program = material.OutputProgram ?? throw new NotSupportedException("Missing output_cs5_bin: " + description.Name);
                     int stride = Stride(program, "u0");
-                    if (stride != 32 && stride != 44)
+                    int expectedOutputStride = this.Description.ShaderStructVersion == 2 ? 44 : 32;
+                    if (stride != expectedOutputStride)
                     {
-                        throw new NotSupportedException("Unknown particle output record: " + stride);
+                        throw new NotSupportedException("Particle shader_struct_version " + description.ShaderStructVersion
+                            + " expects output stride " + expectedOutputStride + ", got " + stride + ": " + description.Name);
                     }
-                    int inputStride = Stride(program, this.modern || this.IsTrail ? "t0" : "t1");
-                    if (inputStride != (this.modern || this.IsTrail ? this.lifeStride : this.simStride))
+                    int inputStride = Stride(program, this.Description.ShaderStructVersion == 2 || this.IsTrail ? "t0" : "t1");
+                    if (inputStride != (this.Description.ShaderStructVersion == 2 || this.IsTrail ? this.lifeStride : this.simStride))
                     {
                         throw new NotSupportedException("Particle update/output layouts disagree: " + description.Name);
                     }
@@ -162,7 +220,7 @@ namespace WzComparerR2.MapRender.Particles
                         Uav = this.Own(new UnorderedAccessView(this.device, buffer)), Stride = stride,
                         Readback = this.CreateReadback(this.capacity * stride),
                         ReadbackBytes = new byte[this.capacity * stride],
-                        Records = new ParticleDrawRecord[description.MaxParticleCount]
+                        Records = new ParticleDrawRecord[this.ParticleCount]
                     });
                 }
             }
@@ -185,9 +243,9 @@ namespace WzComparerR2.MapRender.Particles
         private byte[] InitialLife()
         {
             var bytes = new byte[checked(this.capacity * this.lifeStride)];
-            if (!this.IsTrail && !this.modern)
+            if (!this.IsTrail && this.Description.ShaderStructVersion != 2)
             {
-                for (int i = 0; i < this.Description.MaxParticleCount; i++)
+                for (int i = 0; i < this.ParticleCount; i++)
                 {
                     float birth = this.Description.BurstRate > 0 && this.Description.BurstCount > 0
                         ? -(float)(Math.Floor(i / this.Description.BurstCount) / this.Description.BurstRate) : -float.MaxValue;
@@ -199,83 +257,70 @@ namespace WzComparerR2.MapRender.Particles
 
         internal void Reset()
         {
-            this.Time = this.pendingBirths = this.nextBurstTime = 0;
+            this.Time = this.pendingBirths = 0;
+            this.stepAccumulator = 0;
+            this.ResetEvents();
             this.started = false;
             this.Upload(this.life, this.InitialLife());
             this.Upload(this.simulation, new byte[this.capacity * this.simStride]);
-            this.Upload(this.state, new byte[8]);
+            this.Upload(this.state, new byte[this.hasEventCounter ? 20 : 8]);
             this.revision++;
         }
 
-        internal void Step(float dt, bool active)
+        internal void Step(float dt, bool active, bool prewarm = false)
         {
             this.Active = active;
-            if (this.IsTrail || dt <= 0 || (!this.started && !active))
+            if (this.IsTrail || !this.PrepareStep(ref dt, active, prewarm))
             {
                 return;
             }
-            this.started |= active;
             this.Time += dt;
-            if (this.modern)
+            this.RefreshInputs();
+            if (this.Description.ShaderStructVersion == 2)
             {
-                this.ScheduleBirths(dt, active);
+                this.ScheduleVersion2Births(dt, active);
             }
+            this.PrepareEvents();
             this.BindConstants(dt, active);
             using (new ComputeScope(this.context))
             {
+                this.MarkSpawned();
                 this.Bind();
                 this.context.ComputeShader.Set(this.update);
-                this.context.ComputeShader.SetUnorderedAccessViews(0, this.lifeUav, this.simUav, this.stateUav);
+                this.context.ComputeShader.SetUnorderedAccessViews(0, this.updateOutputs);
+                this.BindEvents();
                 this.Dispatch(this.Description.UpdateProgram);
             }
             this.revision++;
         }
 
-        private void ScheduleBirths(float dt, bool active)
+        internal bool PrepareStep(ref float dt, bool active, bool prewarm)
         {
-            bool emitting = active && (this.Description.Loop || this.Description.EmitterLifeTime <= 0 || this.Time <= this.Description.EmitterLifeTime);
-            if (!emitting)
+            if (dt <= 0 || (!this.started && !active))
             {
-                return;
+                return false;
             }
-            if (this.Description.BurstRate <= 0 || this.Description.BurstCount <= 0)
+            bool initial = !this.started;
+            this.started |= active;
+            if (!prewarm && this.Description.DesignedFps > 0)
             {
-                return;
-            }
-            if (this.Time >= this.nextBurstTime)
-            {
-                double bursts = Math.Floor((this.Time - this.nextBurstTime) * this.Description.BurstRate) + 1;
-                this.pendingBirths += bursts * this.Description.BurstCount;
-                this.nextBurstTime += bursts / this.Description.BurstRate;
-            }
-            int births = (int)Math.Min(this.Description.MaxParticleCount, Math.Floor(this.pendingBirths));
-            this.pendingBirths -= Math.Floor(this.pendingBirths);
-            if (births <= 0)
-            {
-                return;
-            }
-            this.EnsureLifeReadback();
-            var bytes = this.lifeReadbackBytes;
-            this.Read(this.life, this.lifeReadback, bytes);
-            for (int i = 0; i < this.Description.MaxParticleCount && births > 0; i++)
-            {
-                int start = i * this.lifeStride;
-                if (BitConverter.ToUInt32(bytes, start + 8) != 0)
+                float step = 1 / this.Description.DesignedFps;
+                this.stepAccumulator += dt;
+                if (this.stepAccumulator < step)
                 {
-                    continue;
+                    dt = 0;
+                    return initial;
                 }
-                Array.Clear(bytes, start, this.lifeStride);
-                Put(bytes, start + 4, (float)this.Time);
-                Put(bytes, start + 8, 1u);
-                Put(bytes, start + 12, ++this.nextId);
-                births--;
+                this.stepAccumulator %= step;
+                dt = step;
             }
-            this.Upload(this.life, bytes);
+            return true;
         }
 
         internal void SetTrailInput(byte[] records, float dt)
         {
             this.Time += dt;
+            this.RefreshInputs();
             this.Upload(this.life, records);
             this.BindConstants(dt, this.Active);
             this.revision++;
@@ -283,25 +328,67 @@ namespace WzComparerR2.MapRender.Particles
 
         internal int TrailInputStride => this.lifeStride;
 
-        // The output stage owns this array; the next revision overwrites its contents.
-        internal ParticleDrawRecord[] DrawRecords(int index)
+        internal List<ParticleVertex> Geometry(int index, uint[] connections)
+        {
+            var output = this.outputs[index];
+            if (output.Geometry == null)
+            {
+                output.Geometry = new ParticleGeometry.Workspace();
+            }
+            if (output.GeometryRevision != this.revision)
+            {
+                ParticleGeometry.BuildInto(output.Geometry, this, this.DrawRecords(index), this.Description.Materials[index], connections);
+                output.GeometryRevision = this.revision;
+            }
+            return output.Geometry.Mesh;
+        }
+
+        internal void PrepareGeometry(int index)
+        {
+            if (this.outputs[index].GeometryRevision != this.revision)
+            {
+                this.QueueOutput(index);
+                if (this.Description.Materials[index].RendererName == "strip")
+                {
+                    this.QueueStripLinks();
+                }
+            }
+        }
+
+        private void QueueOutput(int index)
         {
             var stage = this.outputs[index];
-            if (stage.Revision == this.revision && stage.Records != null)
+            if (stage.Revision == this.revision || stage.CopyRevision == this.revision)
             {
-                return stage.Records;
+                return;
             }
             using (new ComputeScope(this.context))
             {
                 this.Bind();
                 this.context.ComputeShader.Set(stage.Shader);
-                this.context.ComputeShader.SetShaderResources(0, this.lifeSrv, this.simSrv);
+                this.context.ComputeShader.SetShaderResources(0, this.outputInputs);
                 this.context.ComputeShader.SetUnorderedAccessView(0, stage.Uav);
                 this.Dispatch(stage.Program);
             }
+            this.context.CopyResource(stage.Buffer, stage.Readback);
+            stage.CopyRevision = this.revision;
+        }
+
+        internal ParticleDrawRecord[] DrawRecords(int index)
+        {
+            var stage = this.outputs[index];
+            if (stage.Revision == this.revision && stage.Records != null)
+            {
+                this.drawStartSlot = stage.DrawStartSlot;
+                return stage.Records;
+            }
+            this.QueueOutput(index);
             var data = stage.ReadbackBytes;
             var records = stage.Records;
-            this.Read(stage.Buffer, stage.Readback, data);
+            this.MapReadback(stage.Readback, data);
+            bool found = false;
+            uint newestId = 0;
+            int nextSlot = 0;
             for (int i = 0; i < records.Length; i++)
             {
                 int start = i * stage.Stride;
@@ -314,32 +401,50 @@ namespace WzComparerR2.MapRender.Particles
                     Color = BitConverter.ToUInt32(data, position + 24),
                     Id = BitConverter.ToUInt32(data, stage.Stride == 44 ? start + 12 : start + 28)
                 };
+                if (this.Description.ShaderStructVersion == 2 && !this.IsTrail && records[i].Size.X != 0
+                    && (!found || unchecked((int)(records[i].Id - newestId)) > 0))
+                {
+                    found = true;
+                    newestId = records[i].Id;
+                    nextSlot = (i + 1) % records.Length;
+                }
             }
+            this.drawStartSlot = stage.DrawStartSlot = nextSlot;
             stage.Revision = this.revision;
             return records;
         }
 
-        // Callers retaining history must copy values rather than retain this array.
         internal float[] SourceEndTimes()
         {
-            this.EnsureLifeReadback();
+            if (this.sourceTimesRevision == this.revision && this.sourceEndTimes != null)
+            {
+                return this.sourceEndTimes;
+            }
             if (this.sourceEndTimes == null)
             {
-                this.sourceEndTimes = new float[this.Description.MaxParticleCount];
+                this.sourceEndTimes = new float[this.ParticleCount];
             }
-            var bytes = this.lifeReadbackBytes;
+            var output = this.outputs[0];
+            bool useOutput = !this.IsTrail && output.Stride == 44 && output.Revision == this.revision;
+            if (!useOutput)
+            {
+                this.EnsureLifeReadback();
+                this.Read(this.life, this.lifeReadback, this.lifeReadbackBytes);
+            }
+            var bytes = useOutput ? output.ReadbackBytes : this.lifeReadbackBytes;
+            int stride = useOutput ? output.Stride : this.lifeStride;
             var times = this.sourceEndTimes;
-            this.Read(this.life, this.lifeReadback, bytes);
             for (int i = 0; i < times.Length; i++)
             {
-                times[i] = BitConverter.ToSingle(bytes, i * this.lifeStride);
+                times[i] = BitConverter.ToSingle(bytes, i * stride);
             }
+            this.sourceTimesRevision = this.revision;
             return times;
         }
 
         private void Dispatch(ParticleProgramInfo program)
         {
-            int count = this.Description.MaxParticleCount;
+            int count = this.ParticleCount;
             if (count > 0)
             {
                 this.context.Dispatch((count + program.ThreadsPerGroup - 1) / program.ThreadsPerGroup, 1, 1);
@@ -349,31 +454,62 @@ namespace WzComparerR2.MapRender.Particles
         private void BindConstants(float dt, bool active)
         {
             var m = this.LocalSpace ? Matrix.Identity : this.Transform;
-            var worldData = new float[16];
+            var worldData = this.worldData;
             worldData[0] = m.M11; worldData[1] = m.M21; worldData[3] = m.M41;
             worldData[4] = m.M12; worldData[5] = m.M22; worldData[7] = m.M42;
             worldData[10] = worldData[15] = 1;
-            this.Upload(this.world, Encode(worldData));
-            var settingsData = new float[32];
+            System.Buffer.BlockCopy(worldData, 0, this.worldBytes, 0, this.worldBytes.Length);
+            this.Upload(this.world, this.worldBytes);
+            var settingsData = this.settingsData;
             settingsData[2] = (float)this.Time; settingsData[3] = dt;
-            settingsData[4] = BitConverter.ToSingle(BitConverter.GetBytes(this.Description.MaxParticleCount), 0);
+            settingsData[4] = AsFloat((uint)this.ParticleCount);
             settingsData[5] = this.Description.EmitterLifeTime > 0 ? this.Description.EmitterLifeTime : float.MaxValue;
-            settingsData[6] = this.Description.BurstRate; settingsData[7] = this.Description.BurstCount;
+            settingsData[6] = this.currentRate; settingsData[7] = this.currentBurst;
             settingsData[8] = this.Description.Loop ? 1 : 0; settingsData[9] = this.seed; settingsData[10] = active ? 1 : 0;
-            this.Upload(this.settings, Encode(settingsData));
+            settingsData[11] = this.Description.BurstOverDistance;
+            this.WriteEventConstants(settingsData);
+            System.Buffer.BlockCopy(settingsData, 0, this.settingsBytes, 0, this.settingsBytes.Length);
+            this.Upload(this.settings, this.settingsBytes);
         }
 
         private void Bind()
         {
-            this.context.ComputeShader.SetConstantBuffers(0, this.world, this.settings, this.parameters);
+            this.context.ComputeShader.SetConstantBuffers(0, this.constantBuffers);
             this.context.ComputeShader.SetShaderResource(4, this.curves);
             this.context.ComputeShader.SetSampler(4, this.sampler);
             this.context.ComputeShader.SetShaderResource(5, this.externalTexture);
             this.context.ComputeShader.SetSampler(5, this.sampler);
+            for (int slot = 0; slot < this.samplingViews.Length; slot++)
+            {
+                this.context.ComputeShader.SetShaderResource(5 + slot, this.samplingViews[slot] ?? this.externalTexture);
+                this.context.ComputeShader.SetSampler(5 + slot, this.sampler);
+            }
         }
 
-        internal static void Put(byte[] bytes, int offset, float value) => System.Buffer.BlockCopy(BitConverter.GetBytes(value), 0, bytes, offset, 4);
-        internal static void Put(byte[] bytes, int offset, uint value) => System.Buffer.BlockCopy(BitConverter.GetBytes(value), 0, bytes, offset, 4);
+        internal static unsafe void Put(byte[] bytes, int offset, float value)
+        {
+            fixed (byte* pointer = &bytes[offset])
+            {
+                *(float*)pointer = value;
+            }
+        }
+
+        internal static unsafe void Put(byte[] bytes, int offset, uint value)
+        {
+            fixed (byte* pointer = &bytes[offset])
+            {
+                *(uint*)pointer = value;
+            }
+        }
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct ScalarBits
+        {
+            [FieldOffset(0)] internal uint Integer;
+            [FieldOffset(0)] internal float Float;
+        }
+
+        private static float AsFloat(uint value) => new ScalarBits { Integer = value }.Float;
 
         private static byte[] Encode<T>(T[] values) where T : struct
         {
@@ -428,6 +564,11 @@ namespace WzComparerR2.MapRender.Particles
         private void Read(Buffer source, Buffer staging, byte[] destination)
         {
             this.context.CopyResource(source, staging);
+            this.MapReadback(staging, destination);
+        }
+
+        private void MapReadback(Buffer staging, byte[] destination)
+        {
             var mapped = this.context.MapSubresource(staging, 0, MapMode.Read, SharpDX.Direct3D11.MapFlags.None);
             try
             {
@@ -452,6 +593,10 @@ namespace WzComparerR2.MapRender.Particles
                 return;
             }
             this.disposed = true;
+            foreach (var view in this.samplingViews)
+            {
+                view?.Dispose();
+            }
             for (int i = this.owned.Count - 1; i >= 0; i--)
             {
                 this.owned[i].Dispose();
@@ -472,40 +617,74 @@ namespace WzComparerR2.MapRender.Particles
             internal long Revision = -1;
             internal byte[] ReadbackBytes;
             internal ParticleDrawRecord[] Records;
+            internal ParticleGeometry.Workspace Geometry;
+            internal long GeometryRevision = -1;
+            internal long CopyRevision = -1;
+            internal int DrawStartSlot;
         }
 
-        private sealed class ComputeScope : IDisposable
+        internal struct ComputeScope : IDisposable
         {
-            private readonly DeviceContext context;
+            [ThreadStatic] private static DeviceContext activeContext;
+            [ThreadStatic] private static int activeDepth;
+            private static readonly ShaderResourceView[] emptyViews = new ShaderResourceView[14];
+            private static readonly UnorderedAccessView[] emptyOutputs = new UnorderedAccessView[8];
+            private readonly DeviceContext context, previousContext;
+            private readonly int previousDepth;
+            private readonly bool captured;
             private readonly ComputeShader shader;
             private readonly Buffer[] buffers;
             private readonly ShaderResourceView[] views;
             private readonly UnorderedAccessView[] outputs;
             private readonly Sampler[] samplers;
+
             internal ComputeScope(DeviceContext context)
             {
                 this.context = context;
-                this.shader = context.ComputeShader.Get();
-                this.buffers = context.ComputeShader.GetConstantBuffers(0, 3);
-                this.views = context.ComputeShader.GetShaderResources(0, 8);
-                this.outputs = context.ComputeShader.GetUnorderedAccessViews(0, 8);
-                this.samplers = context.ComputeShader.GetSamplers(0, 8);
-                context.ComputeShader.SetShaderResources(0, new ShaderResourceView[8]);
-                context.ComputeShader.SetUnorderedAccessViews(0, new UnorderedAccessView[8]);
+                this.previousContext = activeContext;
+                this.previousDepth = activeDepth;
+                this.captured = activeDepth == 0 || !ReferenceEquals(activeContext, context);
+                this.shader = null;
+                this.buffers = null;
+                this.views = null;
+                this.outputs = null;
+                this.samplers = null;
+                if (this.captured)
+                {
+                    this.shader = context.ComputeShader.Get();
+                    this.buffers = context.ComputeShader.GetConstantBuffers(0, 3);
+                    this.views = context.ComputeShader.GetShaderResources(0, 14);
+                    this.outputs = context.ComputeShader.GetUnorderedAccessViews(0, 8);
+                    this.samplers = context.ComputeShader.GetSamplers(0, 8);
+                }
+                activeContext = context;
+                activeDepth = this.captured ? 1 : activeDepth + 1;
+                context.ComputeShader.SetShaderResources(0, emptyViews);
+                context.ComputeShader.SetUnorderedAccessViews(0, emptyOutputs);
             }
+
             public void Dispose()
             {
                 var stage = this.context.ComputeShader;
-                stage.SetShaderResources(0, new ShaderResourceView[8]);
-                stage.SetUnorderedAccessViews(0, new UnorderedAccessView[8]);
-                stage.Set(this.shader); stage.SetConstantBuffers(0, this.buffers);
-                stage.SetShaderResources(0, this.views); stage.SetUnorderedAccessViews(0, this.outputs); stage.SetSamplers(0, this.samplers);
-                this.shader?.Dispose();
-                foreach (var item in this.buffers) { item?.Dispose(); }
-                foreach (var item in this.views) { item?.Dispose(); }
-                foreach (var item in this.outputs) { item?.Dispose(); }
-                foreach (var item in this.samplers) { item?.Dispose(); }
+                stage.SetShaderResources(0, emptyViews);
+                stage.SetUnorderedAccessViews(0, emptyOutputs);
+                if (this.captured)
+                {
+                    stage.Set(this.shader);
+                    stage.SetConstantBuffers(0, this.buffers);
+                    stage.SetShaderResources(0, this.views);
+                    stage.SetUnorderedAccessViews(0, this.outputs);
+                    stage.SetSamplers(0, this.samplers);
+                    this.shader?.Dispose();
+                    foreach (var item in this.buffers) { item?.Dispose(); }
+                    foreach (var item in this.views) { item?.Dispose(); }
+                    foreach (var item in this.outputs) { item?.Dispose(); }
+                    foreach (var item in this.samplers) { item?.Dispose(); }
+                }
+                activeContext = this.previousContext;
+                activeDepth = this.previousDepth;
             }
         }
+
     }
 }

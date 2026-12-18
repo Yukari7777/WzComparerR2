@@ -4,7 +4,6 @@ using Microsoft.Xna.Framework;
 
 namespace WzComparerR2.MapRender.Particles
 {
-    // Trail geometry is external to the provided output program; only history sampling is inferred.
     internal sealed class ParticleTrailHistory
     {
         internal ParticleComputeEmitter Source;
@@ -15,71 +14,67 @@ namespace WzComparerR2.MapRender.Particles
         private readonly Dictionary<int, Strip> heads = new Dictionary<int, Strip>();
         private readonly List<Strip> strips = new List<Strip>();
         private uint serial;
-        private double time, sampleTime, previousTargetTime;
+        private double time, previousTargetTime;
+        private int lastReceiveBucket;
+        private readonly byte[] input;
+        private readonly Predicate<Strip> expiredStrip;
 
         internal ParticleTrailHistory(ParticleComputeEmitter target, ParticleDesc2 description, IRandom random)
         {
             this.target = target;
             this.description = description;
             this.random = random;
-            this.Connections = new uint[description.MaxParticleCount];
+            this.Connections = new uint[target.ParticleCount];
+            this.input = new byte[(target.ParticleCount + 1) * target.TrailInputStride];
+            this.expiredStrip = strip => strip.Points.Count == 0 && !strip.IsHead;
         }
 
-        internal void Step(float dt)
+        internal void Step(float dt, bool prewarm = false)
         {
+            if (!this.target.PrepareStep(ref dt, this.target.Active, prewarm))
+            {
+                return;
+            }
             if (this.target.Time < this.previousTargetTime)
             {
                 this.strips.Clear();
                 this.heads.Clear();
-                this.time = this.sampleTime = 0;
+                this.time = 0;
+                this.lastReceiveBucket = 0;
             }
             this.time += dt;
-            this.sampleTime += dt;
-            float interval = this.description.ReceiveRate > 0 ? 1 / this.description.ReceiveRate : float.MaxValue;
-            if (this.sampleTime >= interval)
-            {
-                this.sampleTime %= interval;
-                this.SampleSource();
-            }
-            int count = 0;
             foreach (var strip in this.strips)
             {
-                strip.Points.RemoveAll(point => this.time >= point.Death);
-                count += strip.Points.Count;
+                this.TrimExpiredPoints(strip);
             }
-            while (count > this.description.MaxParticleCount)
-            {
-                Strip oldest = null;
-                foreach (var strip in this.strips)
-                {
-                    if (strip.Points.Count > 0 && (oldest == null || strip.Points[0].Birth < oldest.Points[0].Birth))
-                    {
-                        oldest = strip;
-                    }
-                }
-                oldest.Points.RemoveAt(0);
-                count--;
-            }
-            var input = new byte[(this.description.MaxParticleCount + 1) * this.target.TrailInputStride];
+            this.SampleSource();
+            var input = this.input;
+            Array.Clear(input, 0, input.Length);
             Array.Clear(this.Connections, 0, this.Connections.Length);
             int index = 0;
+            int stripCount = 0;
             foreach (var strip in this.strips)
             {
-                float length = 0;
-                for (int i = 1; i < strip.Points.Count; i++)
+                if (strip.Points.Count == 0)
                 {
-                    length += Vector2.Distance(strip.Points[i - 1].Position, strip.Points[i].Position);
+                    continue;
                 }
-                float distance = 0;
-                for (int i = strip.Points.Count - 1; i >= 0; i--)
+                if (stripCount++ >= 2048 || index >= this.Connections.Length)
+                {
+                    break;
+                }
+                float length = strip.Points[strip.Points.Count - 1].Distance - strip.Points[0].Distance;
+                float life = this.description.LifeTime * (this.description.SizeAffectsLife ? strip.Size : 1);
+                for (int i = 0; i < Math.Min(strip.Points.Count, 512); i++)
                 {
                     var point = strip.Points[i];
-                    if (i + 1 < strip.Points.Count)
+                    if (index >= this.Connections.Length - 1)
                     {
-                        distance += Vector2.Distance(point.Position, strip.Points[i + 1].Position);
+                        break;
                     }
                     int start = index * this.target.TrailInputStride;
                     int record = start;
+                    float distance = point.Distance - strip.Points[0].Distance;
                     float progress = length > 0 ? distance / length : 0;
                     if (this.target.TrailInputStride == 44)
                     {
@@ -91,9 +86,10 @@ namespace WzComparerR2.MapRender.Particles
                     }
                     ParticleComputeEmitter.Put(input, record, point.Position.X);
                     ParticleComputeEmitter.Put(input, record + 4, point.Position.Y);
-                    ParticleComputeEmitter.Put(input, record + 8, point.Width);
-                    ParticleComputeEmitter.Put(input, record + 12, Math.Min(progress, 0.999999f));
-                    ParticleComputeEmitter.Put(input, record + 16, (float)((this.time - point.Birth) / Math.Max(0.000001, point.Death - point.Birth)));
+                    ParticleComputeEmitter.Put(input, record + 8, this.description.SizeAffectsWidth ? strip.Size : 1);
+                    float age = life != 0 ? 1 - (float)((point.Death - this.time) / life) : 0;
+                    ParticleComputeEmitter.Put(input, record + 12, (float)Math.Floor(age * 255) + MathHelper.Clamp(progress, 0, 0.9999f));
+                    ParticleComputeEmitter.Put(input, record + 16, age);
                     ParticleComputeEmitter.Put(input, record + 20, this.description.StretchTexture ? progress : distance);
                     ParticleComputeEmitter.Put(input, record + 24, point.Color);
                     if (this.target.TrailInputStride == 32)
@@ -102,10 +98,42 @@ namespace WzComparerR2.MapRender.Particles
                     }
                     this.Connections[index++] = strip.Id;
                 }
+                index++; // The cleared record terminates this strip, including a truncated final strip.
             }
-            this.strips.RemoveAll(strip => strip.Points.Count == 0 && !this.heads.ContainsValue(strip));
+            this.strips.RemoveAll(this.expiredStrip);
             this.target.SetTrailInput(input, dt);
             this.previousTargetTime = this.target.Time;
+        }
+
+        private void TrimExpiredPoints(Strip strip)
+        {
+            var points = strip.Points;
+            int expired = 0;
+            for (int i = 0; i < points.Count; i++)
+            {
+                if (points[i].Death <= this.time)
+                {
+                    expired = i + 1;
+                }
+            }
+            if (expired == points.Count)
+            {
+                points.Clear();
+                return;
+            }
+            if (expired == 0)
+            {
+                return;
+            }
+            var boundary = points[expired - 1];
+            var next = points[expired];
+            float amount = (float)((this.time - boundary.Death) / (next.Death - boundary.Death));
+            boundary.Position = Vector2.Lerp(boundary.Position, next.Position, amount);
+            boundary.Distance = MathHelper.Lerp(boundary.Distance, next.Distance, amount);
+            boundary.Birth = this.time - (boundary.Death - boundary.Birth);
+            boundary.Death = this.time;
+            points.RemoveRange(0, expired - 1);
+            points[0] = boundary;
         }
 
         private void SampleSource()
@@ -119,28 +147,37 @@ namespace WzComparerR2.MapRender.Particles
                 }
                 return;
             }
+            int receiveBucket = (int)(this.time * this.description.ReceiveRate);
             var records = this.Source.DrawRecords(0);
             var endTimes = this.Source.SourceEndTimes();
             for (int i = 0; i < records.Length; i++)
             {
                 var source = records[i];
                 this.heads.TryGetValue(i, out var strip);
-                if (source.Size == Vector2.Zero || endTimes[i] <= this.Source.Time)
+                if (source.Size.X == 0 || endTimes[i] <= this.Source.Time)
                 {
                     if (strip != null && this.description.DieWithSource)
                     {
                         strip.Points.Clear();
+                    }
+                    if (strip != null)
+                    {
+                        strip.IsHead = false;
                     }
                     this.heads.Remove(i);
                     continue;
                 }
-                if (strip == null || strip.SourceEnd != endTimes[i])
+                if (strip == null || strip.SourceId != source.Id)
                 {
                     if (strip != null && this.description.DieWithSource)
                     {
                         strip.Points.Clear();
                     }
-                    strip = new Strip { Id = ++this.serial, SourceEnd = endTimes[i], Accepted = this.random.NextPercent(this.description.Probability) };
+                    if (strip != null)
+                    {
+                        strip.IsHead = false;
+                    }
+                    strip = new Strip { Id = ++this.serial, SourceId = source.Id, IsHead = true, Accepted = this.random.NextPercent(this.description.Probability) };
                     this.heads[i] = strip;
                     this.strips.Add(strip);
                 }
@@ -149,28 +186,42 @@ namespace WzComparerR2.MapRender.Particles
                     continue;
                 }
                 var position = this.Source.LocalSpace ? Vector2.Transform(source.Position, this.Source.Transform) : source.Position;
-                if (strip.Points.Count > 0 && Vector2.DistanceSquared(position, strip.Points[strip.Points.Count - 1].Position) < this.description.MinimumDistance * this.description.MinimumDistance)
+                strip.Size = source.Size.X;
+                float life = this.description.LifeTime * (this.description.SizeAffectsLife ? strip.Size : 1);
+                var point = new Point { Position = position, Color = source.Color, Birth = this.time, Death = this.time + life };
+                if (strip.Points.Count > 0)
                 {
-                    continue;
+                    var last = strip.Points[strip.Points.Count - 1];
+                    point.Distance = last.Distance + Vector2.Distance(position, last.Position);
                 }
-                float width = this.description.SizeAffectsWidth ? Math.Abs(source.Size.X) : 1;
-                float life = this.description.LifeTime * (this.description.SizeAffectsLife ? Math.Abs(source.Size.X) : 1);
-                strip.Points.Add(new Point { Position = position, Width = width, Color = source.Color, Birth = this.time, Death = this.time + life });
+                bool replace = strip.Points.Count > 1 && ((this.description.MinimumDistance != 0
+                    && Vector2.DistanceSquared(position, strip.Points[strip.Points.Count - 1].Position) < this.description.MinimumDistance * this.description.MinimumDistance)
+                    || (this.description.ReceiveRate != 0 && receiveBucket <= this.lastReceiveBucket));
+                if (replace)
+                {
+                    strip.Points[strip.Points.Count - 1] = point;
+                }
+                else
+                {
+                    strip.Points.Add(point);
+                }
             }
+            this.lastReceiveBucket = receiveBucket;
         }
 
         private sealed class Strip
         {
             internal uint Id;
-            internal float SourceEnd;
-            internal bool Accepted;
+            internal uint SourceId;
+            internal float Size;
+            internal bool Accepted, IsHead;
             internal readonly List<Point> Points = new List<Point>();
         }
 
         private struct Point
         {
             internal Vector2 Position;
-            internal float Width;
+            internal float Distance;
             internal uint Color;
             internal double Birth, Death;
         }

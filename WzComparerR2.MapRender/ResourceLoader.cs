@@ -253,9 +253,59 @@ namespace WzComparerR2.MapRender
         {
             ParticleDesc1 desc = trail ? new ParticleDesc2() : new ParticleDesc1();
             desc.Name = node.FullPathToFile;
+            desc.ShaderStructVersion = node.Nodes["shader_struct_version"].GetValueEx(0);
+            // Version 0 restoration is deferred
+            if (desc.ShaderStructVersion == 2 && node.Nodes["constant_slot_count"] != null)
+            {
+                desc.ConstantSlotCount = node.Nodes["constant_slot_count"].GetValueEx(0);
+                desc.CurveSlotCount = node.Nodes["curve_slot_count"].GetValueEx(0);
+                desc.TextureSlotCount = node.Nodes["texture_slot_count"].GetValueEx(0);
+            }
             desc.MaxParticleCount = Math.Max(0, (int)ParticleParameter.Number(node.Nodes["max_particle_count"]));
-            desc.BurstCount = Math.Max(0, ParticleParameter.Number(node.Nodes["burst_count"], 1));
-            desc.BurstRate = Math.Max(0, ParticleParameter.Number(node.Nodes["burst_rate"], 1));
+            desc.BurstCountParameter = ParticleParameter.ReadValue(node.Nodes["burst_count"], 1);
+            desc.BurstRateParameter = ParticleParameter.ReadValue(node.Nodes["burst_rate"], 1);
+            desc.BurstCount = Math.Max(0, desc.BurstCountParameter.Sample(0, 0).X);
+            desc.BurstRate = Math.Max(0, desc.BurstRateParameter.Sample(0, 0).X);
+            desc.BurstOverDistance = Math.Max(0, ParticleParameter.Number(node.Nodes["burst_over_distance"]));
+            desc.SpawnSourceEvent = node.Nodes["spawn_source_event"].GetValueEx(0);
+            desc.MaskType = ParticleParameter.Number(node.Nodes["mask_type"]);
+            desc.MaskRect = ParticleParameter.Vector(node.Nodes["mask_rect"]);
+            desc.MaskTexture = this.LoadFrame(node.Nodes["mask_texture"]);
+            desc.LightEnabled = node.Nodes["light_enabled"].GetValueEx(false);
+            desc.LightMultiplier = ParticleParameter.Number(node.Nodes["light_multiplier"], 1);
+            if (node.Nodes["events"] is Wz_Node events)
+            {
+                foreach (var entry in events.Nodes)
+                {
+                    desc.Events.Add(new ParticleEventRegion
+                    {
+                        Name = entry.Nodes["name"].GetValueEx(entry.Text),
+                        MaxEventsPerSource = Math.Max(1, entry.Nodes["max_events_per_source"].GetValueEx(2))
+                    });
+                }
+            }
+            if (node.Nodes["source_events"] is Wz_Node sourceEvents)
+            {
+                foreach (var entry in sourceEvents.Nodes)
+                {
+                    desc.SourceEvents.Add(entry.Nodes["name"].GetValueEx(entry.Text));
+                }
+            }
+            if (node.Nodes["module_buffers"] is Wz_Node moduleBuffers)
+            {
+                foreach (var entry in moduleBuffers.Nodes)
+                {
+                    desc.ModuleBuffers.Add(new ParticleModuleBuffer
+                    {
+                        Name = entry.Nodes["name"].GetValueEx<string>(null),
+                        Slot = entry.Nodes["slot"].GetValueEx(0),
+                        Stride = entry.Nodes["stride"].GetValueEx(1),
+                        Sizing = entry.Nodes["sizing"].GetValueEx(0),
+                        FixedCount = entry.Nodes["fixed_count"].GetValueEx(0),
+                        InitialValue = entry.Nodes["init_value"].GetValueEx(0)
+                    });
+                }
+            }
             desc.EmitterLifeTime = ParticleParameter.Number(node.Nodes["emitter_life_time"]);
             desc.DesignedFps = ParticleParameter.Number(node.Nodes["designed_fps"], 60);
             desc.Loop = node.Nodes["loop"].GetValueEx(false);
@@ -293,7 +343,7 @@ namespace WzComparerR2.MapRender
                 desc2.StretchTexture = node.Nodes["texture_stretch"].GetValueEx(false);
             }
             var renderers = node.Nodes["renderers"];
-            if (node.Nodes["output_cs5_bin"] != null || renderers == null || renderers.Nodes.Count == 0)
+            if (renderers == null || renderers.Nodes.Count == 0)
             {
                 desc.Materials.Add(this.ReadParticleMaterial(node, node, shared));
             }
@@ -304,10 +354,11 @@ namespace WzComparerR2.MapRender
                     desc.Materials.Add(this.ReadParticleMaterial(renderer, node, shared));
                 }
             }
-            int slots = CountParticleSlots(desc.Initializers) + CountParticleSlots(desc.Updaters);
+            int slots = ParticleComputeParameters.CountSlots(desc.Initializers, desc.ShaderStructVersion, desc.UpdateProgram);
+            slots += ParticleComputeParameters.CountSlots(desc.Updaters, desc.ShaderStructVersion, desc.UpdateProgram, slots);
             foreach (var material in desc.Materials)
             {
-                slots += CountParticleSlots(material.Modules);
+                slots += ParticleComputeParameters.CountSlots(material.Modules, desc.ShaderStructVersion, desc.UpdateProgram, slots);
             }
             if (desc.UpdateProgram?.ParameterSlots > slots || desc.Materials.Any(material => material.OutputProgram?.ParameterSlots > slots))
             {
@@ -316,12 +367,7 @@ namespace WzComparerR2.MapRender
             return desc;
         }
 
-        private static int CountParticleSlots(List<ParticleModule> modules)
-        {
-            return modules.Sum(module => module.Parameters.Values.Sum(value => value.Components == 0 ? 0 : value.Components == 1 ? 1 : value.Components == 2 ? 2 : 3));
-        }
-
-        private static void ReadParticleModules(Wz_Node group, Wz_Node shared, List<ParticleModule> target)
+        private void ReadParticleModules(Wz_Node group, Wz_Node shared, List<ParticleModule> target)
         {
             if (group == null)
             {
@@ -341,6 +387,10 @@ namespace WzComparerR2.MapRender
                     foreach (var value in values.Nodes)
                     {
                         var parameter = ParticleParameter.Read(value);
+                        if (parameter.Mode == 4 && value.Nodes["texture"]?.Value is Wz_Png)
+                        {
+                            parameter.Texture = this.LoadFrame(value.Nodes["texture"]).Texture;
+                        }
                         module.Parameters[value.Text] = parameter;
                         module.OrderedParameters.Add(parameter);
                     }
@@ -357,6 +407,11 @@ namespace WzComparerR2.MapRender
             var uv = ParticleParameter.Vector(Property("sprite_uv_scale"));
             var material = new ParticleMaterial
             {
+                RendererName = Property("renderer_name").GetValueEx("sprite"),
+                Tessellation = Math.Max(1, Property("tess").GetValueEx(1)),
+                Smoothen = ParticleParameter.Number(Property("smoothen")),
+                ClipBias = ParticleParameter.Number(Property("clip_bias")),
+                UvMode = Property("uv_mode").GetValueEx(0),
                 Texture = this.LoadFrame(Property("texture")),
                 Grid = new Vector2(Math.Max(1, grid.X), Math.Max(1, grid.Y)), Offset = new Vector2(offset.X, offset.Y),
                 UvScale = Property("sprite_uv_scale") == null ? Vector2.One : new Vector2(uv.X, uv.Y),
@@ -377,7 +432,7 @@ namespace WzComparerR2.MapRender
                 Position = ParticleParameter.Read(node.Nodes["position"]), Scale = ParticleParameter.Read(node.Nodes["scale"]),
                 Rotation = ParticleParameter.Read(node.Nodes["rotation"]), Delay = ParticleParameter.Read(node.Nodes["delay"]),
                 Duration = ParticleParameter.Read(node.Nodes["duration"]), Loop = node.Nodes["loop"].GetValueEx(false),
-                LocalSpace = node.Nodes["local_space"].GetValueEx(false), AnimateProperties = node.Nodes["update_properties_every_tick"].GetValueEx(false)
+                LocalSpaceMode = node.Nodes["local_space"]?.Value == null ? -1 : Convert.ToInt32(node.Nodes["local_space"].Value), AnimateProperties = node.Nodes["update_properties_every_tick"].GetValueEx(false)
             };
         }
 

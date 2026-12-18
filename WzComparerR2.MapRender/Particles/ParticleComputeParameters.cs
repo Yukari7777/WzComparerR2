@@ -1,49 +1,282 @@
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Microsoft.Xna.Framework;
 
 namespace WzComparerR2.MapRender.Particles
 {
     internal sealed class ParticleComputeParameters
     {
-        internal const int Resolution = 1024;
+        internal const int Resolution = 128;
+        private readonly ParticleInputs inputs;
+        private readonly int shaderStructVersion;
+        private readonly bool reserveCurveSlots;
+        private readonly ParticleProgramInfo updateProgram;
         // These orders are the compiled cm[] ABI, not the WZ property's insertion order.
-        private static readonly Dictionary<string, string[]> ModuleParameters = new Dictionary<string, string[]>
+        private static readonly Dictionary<string, ParameterData[]> ModuleParameters =
+            new Dictionary<string, ParameterData[]>
         {
-            { "shape_rectangle_easy", new[] { "rect", "thickness", "direction", "rotation", "randomize_direction", "randomize_position" } },
-            { "shape_rectangle", new[] { "rect", "thickness", "direction", "speed", "rotation", "randomize_direction", "randomize_position" } },
-            { "shape_circle_easy", new[] { "radius", "radius_thickness", "start_angle", "rotation", "arc", "mode", "spread", "loop_speed", "randomize_direction", "spherize_direction", "randomize_position", "scale" } },
-            { "shape_circle", new[] { "radius", "radius_thickness", "start_angle", "rotation", "arc", "speed", "mode", "spread", "loop_speed", "randomize_direction", "spherize_direction", "randomize_position", "scale" } },
-            { "force_over_noise", new[] { "fieldsize", "strength", "speed_limit", "scroll_speed", "frequency", "distance", "circle_radius" } },
-            { "force_over_lifetime", new[] { "linear_force", "orbital_force", "radial_force" } },
-            { "texture_sheet_animation", new[] { "frame_over_time", "cycles" } },
-            { "curl_noise", new[] { "fieldsize", "strength", "scroll_speed", "frequency" } },
-            { "start_velocity", new[] { "init_speed", "angle" } },
-            { "shape_edge", new[] { "direction", "radius", "mode", "spread", "loop_speed", "randomize_direction", "spherize_direction", "randomize_position" } },
-            { "shape_edge_easy", new[] { "rotation", "radius", "mode", "spread", "loop_speed", "randomize_direction", "spherize_direction", "randomize_position" } },
-            { "position_over_noise", new[] { "fieldsize", "strength", "scroll_speed", "frequency" } },
-            { "spring_force", new[] { "center", "center_world_bias", "strength", "damping" } },
-            { "radial_velocity", new[] { "offset", "speed" } },
-            { "start_from_texture", new[] { "grid_size", "grid_scale", "offset" } },
-            { "shape_rectangle_texture", new[] { "rect", "direction", "speed", "rotation", "randomize_direction", "randomize_position", "sampling_texture" } },
-            { "maple_color_over_lifetime", new[] { "r", "g", "b", "a" } },
-            { "limit_velocity_over_lifetime_advanced", new[] { "speed_limit", "dampen", "dampen_per_second", "drag", "multiply_by_scale", "multiply_by_velocity" } },
+            {
+                "event_generate_on_time", new[]
+                {
+                    new ParameterData("event_interval", 1),
+                    new ParameterData("event", 1)
+                }
+            },
+            {
+                "event_generate_on_distance", new[]
+                {
+                    new ParameterData("event_distance", 1),
+                    new ParameterData("event", 1)
+                }
+            },
+            {
+                "shape_rectangle_easy", new[]
+                {
+                    new ParameterData("rect", 4),
+                    new ParameterData("thickness", 1),
+                    new ParameterData("direction", 2),
+                    new ParameterData("rotation", 1),
+                    new ParameterData("randomize_direction", 1),
+                    new ParameterData("randomize_position", 1)
+                }
+            },
+            {
+                "shape_rectangle", new[]
+                {
+                    new ParameterData("rect", 4),
+                    new ParameterData("thickness", 1),
+                    new ParameterData("direction", 2),
+                    new ParameterData("speed", 1),
+                    new ParameterData("rotation", 1),
+                    new ParameterData("randomize_direction", 1),
+                    new ParameterData("randomize_position", 1)
+                }
+            },
+            {
+                "shape_circle_easy", new[]
+                {
+                    new ParameterData("radius", 1),
+                    new ParameterData("radius_thickness", 1),
+                    new ParameterData("start_angle", 1),
+                    new ParameterData("rotation", 1),
+                    new ParameterData("arc", 1),
+                    new ParameterData("mode", 1),
+                    new ParameterData("spread", 1),
+                    new ParameterData("loop_speed", 1),
+                    new ParameterData("randomize_direction", 1),
+                    new ParameterData("spherize_direction", 1),
+                    new ParameterData("randomize_position", 1),
+                    new ParameterData("scale", 2)
+                }
+            },
+            {
+                "shape_circle", new[]
+                {
+                    new ParameterData("radius", 1),
+                    new ParameterData("radius_thickness", 1),
+                    new ParameterData("start_angle", 1),
+                    new ParameterData("rotation", 1),
+                    new ParameterData("arc", 1),
+                    new ParameterData("speed", 1),
+                    new ParameterData("mode", 1),
+                    new ParameterData("spread", 1),
+                    new ParameterData("loop_speed", 1),
+                    new ParameterData("randomize_direction", 1),
+                    new ParameterData("spherize_direction", 1),
+                    new ParameterData("randomize_position", 1),
+                    new ParameterData("scale", 2)
+                }
+            },
+            {
+                "force_over_noise", new[]
+                {
+                    new ParameterData("fieldsize", 2),
+                    new ParameterData("strength", 1),
+                    new ParameterData("speed_limit", 1),
+                    new ParameterData("scroll_speed", 1),
+                    new ParameterData("frequency", 1),
+                    new ParameterData("distance", 1),
+                    new ParameterData("circle_radius", 1)
+                }
+            },
+            {
+                "force_over_lifetime", new[]
+                {
+                    new ParameterData("linear_force", 2),
+                    new ParameterData("orbital_force", 1),
+                    new ParameterData("radial_force", 1)
+                }
+            },
+            {
+                "texture_sheet_animation", new[]
+                {
+                    new ParameterData("frame_over_time", 1),
+                    new ParameterData("cycles", 1)
+                }
+            },
+            {
+                "curl_noise", new[]
+                {
+                    new ParameterData("fieldsize", 2),
+                    new ParameterData("strength", 1),
+                    new ParameterData("scroll_speed", 1),
+                    new ParameterData("frequency", 1)
+                }
+            },
+            {
+                "start_velocity", new[]
+                {
+                    new ParameterData("init_speed", 1),
+                    new ParameterData("angle", 1)
+                }
+            },
+            {
+                "shape_edge", new[]
+                {
+                    new ParameterData("direction", 2),
+                    new ParameterData("radius", 1),
+                    new ParameterData("mode", 1),
+                    new ParameterData("spread", 1),
+                    new ParameterData("loop_speed", 1),
+                    new ParameterData("randomize_direction", 1),
+                    new ParameterData("spherize_direction", 1),
+                    new ParameterData("randomize_position", 1)
+                }
+            },
+            {
+                "shape_edge_easy", new[]
+                {
+                    new ParameterData("rotation", 1),
+                    new ParameterData("radius", 1),
+                    new ParameterData("mode", 1),
+                    new ParameterData("spread", 1),
+                    new ParameterData("loop_speed", 1),
+                    new ParameterData("randomize_direction", 1),
+                    new ParameterData("spherize_direction", 1),
+                    new ParameterData("randomize_position", -1)
+                }
+            },
+            {
+                "position_over_noise", new[]
+                {
+                    new ParameterData("fieldsize", 2),
+                    new ParameterData("strength", 1),
+                    new ParameterData("scroll_speed", 1),
+                    new ParameterData("frequency", 1)
+                }
+            },
+            {
+                "spring_force", new[]
+                {
+                    new ParameterData("center", 2),
+                    new ParameterData("center_world_bias", 1),
+                    new ParameterData("strength", 1),
+                    new ParameterData("damping", 1)
+                }
+            },
+            {
+                "radial_velocity", new[]
+                {
+                    new ParameterData("offset", 2),
+                    new ParameterData("speed", 1)
+                }
+            },
+            {
+                "start_from_texture", new[]
+                {
+                    new ParameterData("grid_size", 2),
+                    new ParameterData("grid_scale", 2),
+                    new ParameterData("offset", 2)
+                }
+            },
+            {
+                "shape_rectangle_texture", new[]
+                {
+                    new ParameterData("rect", 4),
+                    new ParameterData("direction", 2),
+                    new ParameterData("speed", 1),
+                    new ParameterData("rotation", 1),
+                    new ParameterData("randomize_direction", 1),
+                    new ParameterData("randomize_position", 1),
+                    new ParameterData("sampling_texture", 0)
+                }
+            },
+            {
+                "maple_color_over_lifetime", new[]
+                {
+                    new ParameterData("r", 1),
+                    new ParameterData("g", 1),
+                    new ParameterData("b", 1),
+                    new ParameterData("a", 1)
+                }
+            },
+            {
+                "limit_velocity_over_lifetime_advanced", new[]
+                {
+                    new ParameterData("speed_limit", 1),
+                    new ParameterData("dampen", 1),
+                    new ParameterData("dampen_per_second", 1),
+                    new ParameterData("drag", 1),
+                    new ParameterData("multiply_by_scale", 1),
+                    new ParameterData("multiply_by_velocity", 1)
+                }
+            },
             // CS5 divides by group_count; the remaining two parameters are multiplied together.
-            { "texture_sheet_group_animation", new[] { "group_count", "frame_over_time", "cycles" } },
-            { "shape_concentric_circle", new[] { "radius", "number_of_circle", "radius_thickness", "start_angle", "rotation", "arc", "speed", "mode", "spread", "loop_speed", "randomize_direction", "spherize_direction", "randomize_position", "scale" } }
+            {
+                "texture_sheet_group_animation", new[]
+                {
+                    new ParameterData("group_count", 1),
+                    new ParameterData("frame_over_time", 1),
+                    new ParameterData("cycles", 1)
+                }
+            },
+            {
+                "shape_concentric_circle", new[]
+                {
+                    new ParameterData("radius", 1),
+                    new ParameterData("number_of_circle", 1),
+                    new ParameterData("radius_thickness", 1),
+                    new ParameterData("start_angle", 1),
+                    new ParameterData("rotation", 1),
+                    new ParameterData("arc", 1),
+                    new ParameterData("speed", 1),
+                    new ParameterData("mode", 1),
+                    new ParameterData("spread", 1),
+                    new ParameterData("loop_speed", 1),
+                    new ParameterData("randomize_direction", 1),
+                    new ParameterData("spherize_direction", 1),
+                    new ParameterData("randomize_position", 1),
+                    new ParameterData("scale", 2)
+                }
+            }
         };
+        internal readonly List<ParticleParameter> Textures = new List<ParticleParameter>();
         internal readonly List<Vector4> Constants = new List<Vector4>();
         internal readonly List<Vector4[]> Curves = new List<Vector4[]>();
+        internal int PackedSlotCount { get; }
         internal int CurveRows => Math.Max(1, this.Curves.Count);
 
-        internal ParticleComputeParameters(ParticleDesc1 description)
+        internal ParticleComputeParameters(ParticleDesc1 description, ParticleInputs inputs = null)
         {
+            this.inputs = inputs ?? new ParticleInputs();
+            this.shaderStructVersion = description.ShaderStructVersion;
+            this.reserveCurveSlots = description.ShaderStructVersion == 2 && description.CurveSlotCount.HasValue;
+            this.updateProgram = description.UpdateProgram;
             var references = new List<int>();
             this.Add(description.Initializers, references);
             this.Add(description.Updaters, references);
             foreach (var material in description.Materials)
             {
                 this.Add(material.Modules, references);
+            }
+            if (description.ConstantSlotCount.HasValue && description.ConstantSlotCount.Value != this.Constants.Count)
+            {
+                throw new NotSupportedException("Particle constant_slot_count disagrees with packed parameters: " + description.Name);
+            }
+            if (description.CurveSlotCount.HasValue && description.CurveSlotCount.Value != this.Curves.Count)
+            {
+                throw new NotSupportedException("Particle curve_slot_count disagrees with reserved rows: " + description.Name);
             }
             foreach (int reference in references)
             {
@@ -52,14 +285,15 @@ namespace WzComparerR2.MapRender.Particles
                 value.Z = (value.Z + 0.5f) / this.CurveRows;
                 this.Constants[reference] = value;
             }
-            int required = description.UpdateProgram?.ParameterSlots ?? 0;
+            this.PackedSlotCount = this.Constants.Count;
+            int required = Math.Max(description.ConstantSlotCount ?? 0, description.UpdateProgram?.ParameterSlots ?? 0);
             foreach (var material in description.Materials)
             {
                 required = Math.Max(required, material.OutputProgram?.ParameterSlots ?? 0);
             }
             if (required > this.Constants.Count)
             {
-                System.Diagnostics.Trace.TraceWarning("Particle '{0}': padding missing shader parameters from {1} to {2} float4 slots.", description.Name, this.Constants.Count, required);
+                throw new NotSupportedException("Particle parameter layout is incomplete: " + description.Name + ", packed " + this.Constants.Count + ", required " + required);
             }
             while (this.Constants.Count < Math.Max(1, required))
             {
@@ -69,6 +303,34 @@ namespace WzComparerR2.MapRender.Particles
             {
                 throw new NotSupportedException("Particle parameter buffer exceeds the D3D11 constant-buffer limit.");
             }
+        }
+
+        internal static int CountSlots(List<ParticleModule> modules, int shaderStructVersion, ParticleProgramInfo program, int startSlot = 0)
+        {
+            int slots = 0;
+            foreach (var module in modules)
+            {
+                foreach (var parameter in ParametersFor(module))
+                {
+                    int components = parameter.Components;
+                    if (VectorPosition(module, parameter, shaderStructVersion, program, startSlot + slots))
+                    {
+                        components = 2;
+                    }
+                    slots += components == 0 ? 0 : components == 1 ? 1 : components <= 3 ? 2 : 3;
+                }
+            }
+            return slots;
+        }
+
+        private static bool VectorPosition(ParticleModule module, ParticleParameter parameter, int shaderStructVersion, ParticleProgramInfo program, int slot)
+        {
+            if (module.Name != "shape_edge_easy" || parameter.Components != 1
+                || !module.Parameters.TryGetValue("randomize_position", out var position) || !ReferenceEquals(parameter, position))
+            {
+                return false;
+            }
+            return shaderStructVersion == 2 || Regex.IsMatch(program?.Assembly ?? string.Empty, @"\bcb2\[" + (slot + 1) + @"\]\.(?:xy|zw)");
         }
 
         private static IEnumerable<ParticleParameter> ParametersFor(ParticleModule module)
@@ -81,28 +343,53 @@ namespace WzComparerR2.MapRender.Particles
                 }
                 yield break;
             }
-            if (module.Parameters.Count != order.Length)
+            foreach (string name in module.Parameters.Keys)
             {
-                throw new NotSupportedException("Unexpected particle parameter count for " + module.Name);
-            }
-            foreach (string name in order)
-            {
-                if (!module.Parameters.TryGetValue(name, out var parameter))
+                if (!Array.Exists(order, definition => definition.Name == name))
                 {
-                    throw new NotSupportedException("Missing particle parameter: " + module.Name + "/" + name);
+                    throw new NotSupportedException("Unknown particle parameter: " + module.Name + "/" + name);
+                }
+            }
+            foreach (var definition in order)
+            {
+                if (!module.Parameters.TryGetValue(definition.Name, out var parameter))
+                {
+                    if (definition.Components < 0)
+                    {
+                        throw new NotSupportedException("Cannot infer missing particle parameter dimensions: " + module.Name + "/" + definition.Name);
+                    }
+                    parameter = ParticleParameter.CreateZero(definition.Components);
                 }
                 yield return parameter;
             }
+        }
+
+        private readonly struct ParameterData
+        {
+            internal ParameterData(string name, int components)
+            {
+                this.Name = name;
+                this.Components = components;
+            }
+
+            internal string Name { get; }
+            internal int Components { get; }
         }
 
         private void Add(List<ParticleModule> modules, List<int> references)
         {
             foreach (var module in modules)
             {
-                foreach (var parameter in ParametersFor(module))
+                foreach (var source in ParametersFor(module))
                 {
+                    var parameter = source.Resolve(this.inputs);
+                    if (VectorPosition(module, source, this.shaderStructVersion, this.updateProgram, this.Constants.Count))
+                    {
+                        parameter = parameter.WithComponents(2);
+                    }
                     if (parameter.Mode == 4 && parameter.Components == 0)
                     {
+                        this.Textures.Add(source);
                         continue;
                     }
                     int mode = parameter.Mode == 6 ? 0 : parameter.Mode;
@@ -110,6 +397,7 @@ namespace WzComparerR2.MapRender.Particles
                     {
                         throw new NotSupportedException("Unsupported particle parameter format: " + module.Name);
                     }
+                    int curveStart = this.Curves.Count;
                     var meta = new Vector4(mode, 0, 0, 0);
                     if (mode == 2 || mode == 3)
                     {
@@ -122,12 +410,29 @@ namespace WzComparerR2.MapRender.Particles
                         meta.Y = parameter.Lower.X;
                         meta.Z = parameter.Upper.X;
                     }
+                    if (parameter.Components == 3 && mode != 2 && mode != 3)
+                    {
+                        meta.Y = parameter.Lower.X;
+                        meta.Z = parameter.Lower.Y;
+                        meta.W = parameter.Lower.Z;
+                    }
+                    if (this.reserveCurveSlots)
+                    {
+                        while (this.Curves.Count < curveStart + 2)
+                        {
+                            this.Curves.Add(new Vector4[Resolution]);
+                        }
+                    }
                     this.Constants.Add(meta);
                     if (parameter.Components == 2)
                     {
                         this.Constants.Add(new Vector4(parameter.Lower.X, parameter.Lower.Y, parameter.Upper.X, parameter.Upper.Y));
                     }
-                    else if (parameter.Components > 2)
+                    else if (parameter.Components == 3)
+                    {
+                        this.Constants.Add(parameter.Upper);
+                    }
+                    else if (parameter.Components == 4)
                     {
                         this.Constants.Add(parameter.Lower);
                         this.Constants.Add(parameter.Upper);
@@ -139,13 +444,8 @@ namespace WzComparerR2.MapRender.Particles
         private int AddCurve(ParticleParameter parameter, int set)
         {
             int index = this.Curves.Count;
-            var scale = parameter.GetCurveMultiplier(set);
-            var samples = new Vector4[Resolution];
-            for (int i = 0; i < samples.Length; i++)
-            {
-                samples[i] = parameter.SampleCurve(set, i / (float)(Resolution - 1)) * scale;
-            }
-            this.Curves.Add(samples);
+            this.Curves.Add(parameter.RasterizeCurve(set, Resolution));
+
             return index;
         }
     }
